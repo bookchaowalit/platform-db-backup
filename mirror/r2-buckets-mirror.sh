@@ -90,8 +90,12 @@ for b in $buckets; do
 done
 
 # Prune only old per-run version folders this job made (versions/<run_id>), never current/,
-# and never after a run whose repair step failed.
-[ "$repair_failed" = true ] || find "$DEST/versions" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+# and only after a run that could repair every listed bucket (no repair, list or dest problem).
+prune=true
+for p in "${problems[@]+"${problems[@]}"}"; do
+  case "$p" in repair | list-* | dest-perms) prune=false ;; esac
+done
+[ "$prune" = true ] && find "$DEST/versions" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
   -regex '.*/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z' -mtime +"$VERSION_KEEP_DAYS" -exec rm -rf -- {} +
 
 files=$(find "$DEST/current" -type f | wc -l)

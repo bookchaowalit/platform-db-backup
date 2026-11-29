@@ -149,7 +149,9 @@ lake, media, bot state), so losing the Cloudflare account does not lose them eit
   are skipped by the check (`--min-age`) and arrive the next night. Known gap: no content check of no-MD5 objects.
 - A run that died between moving an old copy aside and downloading its replacement is repaired
   at the start of the next run: keys found in `versions/` but missing from `current/` are put back;
-  if that repair fails the run reports `repair` and prunes no version folder.
+  if that repair fails, or the bucket list or mirror directory is in error, no version folder is
+  pruned. A bucket removed from the list is not repaired any more: copy what you need out of
+  `versions/` before its folders age out.
 - Heartbeat `r2-buckets-mirror` (26 h); `ok:false` names `copy:<bucket>`, `check:<bucket>` or
   `list-unreadable`/`list-empty`/`list-invalid` (a line that is not a bucket name) or
   `dest-perms` (the mirror directory could not be made 0700 or is not owned by root; nothing is
