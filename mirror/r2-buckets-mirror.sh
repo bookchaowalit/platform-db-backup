@@ -11,7 +11,12 @@
 set -uo pipefail
 set -a
 # shellcheck source=/dev/null
-. "${MIRROR_ENV_FILE:-/etc/r2-buckets-mirror/env}"
+# Without its settings the run cannot read R2 or report: stop (systemd marks the unit failed,
+# and the missing heartbeat alerts).
+if ! . "${MIRROR_ENV_FILE:-/etc/r2-buckets-mirror/env}"; then
+  echo "cannot load the mirror env file" >&2
+  exit 1
+fi
 set +a
 DEST="${DEST:-/var/lib/r2-buckets-mirror}"
 BUCKETS_FILE="${BUCKETS_FILE:-/etc/r2-buckets-mirror/buckets}"
@@ -61,7 +66,9 @@ for b in $buckets; do
   # size is still copied. (--checksum would fall back to size alone for the many lake objects
   # that carry no MD5.)
   # --use-server-modtime: take R2's LastModified from the listing (no HEAD per object).
-  if ! rclone copy "r2:$b" "$DEST/current/$b" --backup-dir "$vdir" --use-server-modtime \
+  # --retries 1: a whole-copy retry would move the already-replaced files aside again into the
+  # same versions folder, overwriting the pre-run copy kept there. Tomorrow's run is the retry.
+  if ! rclone copy "r2:$b" "$DEST/current/$b" --backup-dir "$vdir" --use-server-modtime --retries 1 \
     --s3-no-check-bucket --transfers 8 --checkers 16 --log-level NOTICE; then
     problems+=("copy:$b")
     # rclone moves the old local copy aside before it downloads the new one: put back any
