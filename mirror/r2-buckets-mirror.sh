@@ -20,9 +20,13 @@ run_id="$(date -u +%Y-%m-%dT%H%M%SZ)"
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 problems=()
 # The objects are not encrypted: never copy into a directory others can read.
-if ! { mkdir -p "$DEST/current" "$DEST/versions" && chmod 700 "$DEST"; }; then
+# The objects are not encrypted: never copy into a directory others can read or own.
+if ! { mkdir -p "$DEST/current" "$DEST/versions" && chmod 700 "$DEST" \
+  && [ "$(stat -c %u "$DEST")" = "$(id -u)" ]; }; then
   problems+=("dest-perms")
 fi
+tmp="$(mktemp -d)" || exit 1
+trap 'rm -rf -- "$tmp"' EXIT
 
 if [ ! -r "$BUCKETS_FILE" ]; then
   problems+=("list-unreadable")
@@ -36,6 +40,15 @@ else
 fi
 
 [[ " ${problems[*]+"${problems[*]}"} " == *" dest-perms "* ]] && buckets=""
+
+# rclone moves the old local copy into versions/ before it downloads the replacement. If a run
+# died in between (power loss, the unit timeout), current/ lacks that key while versions/ has
+# it: put such keys back first, newest run first, so nothing lives only in a pruned folder.
+for b in $buckets; do
+  while IFS= read -r vrun; do
+    [ -d "$vrun/$b" ] && rclone copy "$vrun/$b" "$DEST/current/$b" --ignore-existing --log-level ERROR
+  done < <(find "$DEST/versions" -mindepth 1 -maxdepth 1 -type d | sort -r)
+done
 for b in $buckets; do
   vdir="$DEST/versions/$run_id/$b"
   # --checksum: an object rewritten with the same size and time is still copied (R2 MD5).
@@ -47,12 +60,30 @@ for b in $buckets; do
     [ -d "$vdir" ] && rclone copy "$vdir" "$DEST/current/$b" --ignore-existing --log-level NOTICE
     continue
   fi
-  # One-way: every R2 object must be here with the same hash. Objects without an MD5
-  # (multipart uploads) are compared by downloading them, never by size alone.
-  if ! check_log="$(rclone check "r2:$b" "$DEST/current/$b" --one-way --s3-no-check-bucket --log-level NOTICE 2>&1)"; then
+  # One-way: every R2 object must be here with the same hash.
+  if ! rclone check "r2:$b" "$DEST/current/$b" --one-way --s3-no-check-bucket --log-level NOTICE; then
     problems+=("check:$b")
-  elif grep -qi 'could not be checked' <<<"$check_log" \
-    && ! rclone check "r2:$b" "$DEST/current/$b" --one-way --download --s3-no-check-bucket --log-level NOTICE; then
+    continue
+  fi
+  # Objects without an MD5 (multipart uploads) passed the copy and the check on size alone.
+  # Compare only those keys by content; re-download any that differ, then check them again.
+  nomd5="$tmp/$b.nomd5"; differ="$tmp/$b.differ"
+  # lsf "hp" prints "<md5>\t<path>"; an object with no MD5 has an empty first field.
+  if ! rclone lsf -R --files-only --format hp --hash MD5 --separator $'\t' "r2:$b" --s3-no-check-bucket \
+    >"$tmp/$b.list" 2>/dev/null; then
+    problems+=("check:$b")
+    continue
+  fi
+  awk -F'\t' '$1 == "" { print $2 }' "$tmp/$b.list" >"$nomd5"
+  [ -s "$nomd5" ] || continue
+  rclone check "r2:$b" "$DEST/current/$b" --one-way --download --files-from "$nomd5" \
+    --differ "$differ" --s3-no-check-bucket --log-level NOTICE
+  if [ -s "$differ" ]; then
+    rclone copy "r2:$b" "$DEST/current/$b" --backup-dir "$vdir" --files-from "$differ" --ignore-times \
+      --s3-no-check-bucket --log-level NOTICE
+  fi
+  if ! rclone check "r2:$b" "$DEST/current/$b" --one-way --download --files-from "$nomd5" \
+    --s3-no-check-bucket --log-level NOTICE; then
     problems+=("check:$b")
   fi
 done
@@ -62,7 +93,8 @@ find "$DEST/versions" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended 
   -regex '.*/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{6}Z' -mtime +"$VERSION_KEEP_DAYS" -exec rm -rf -- {} +
 
 files=$(find "$DEST/current" -type f | wc -l)
-size=$(du -sm "$DEST" | cut -f1)
+size=$(du -sm "$DEST" 2>/dev/null | cut -f1)
+files=${files:-0}; size=${size:-0}
 nbuckets=$(grep -c . <<<"$buckets" || true)
 
 failed_json=""

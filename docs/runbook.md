@@ -142,10 +142,14 @@ lake, media, bot state), so losing the Cloudflare account does not lose them eit
 - The objects are **not** encrypted (they are not in R2 either); the directory is root-only on a
   LAN-only host.
 - Copies compare by MD5 (`--checksum`). After each bucket, `rclone check --one-way` by hash;
-  objects with no MD5 (multipart uploads) are compared by downloading them (`--download`).
+  objects with no MD5 (multipart uploads) are compared by downloading only those keys
+  (`--download --files-from`); any that differ are fetched again and checked once more.
+- A run that died between moving an old copy aside and downloading its replacement is repaired
+  at the start of the next run: keys found in `versions/` but missing from `current/` are put back.
 - Heartbeat `r2-buckets-mirror` (26 h); `ok:false` names `copy:<bucket>`, `check:<bucket>` or
   `list-unreadable`/`list-empty`/`list-invalid` (a line that is not a bucket name) or
-  `dest-perms` (the mirror directory could not be made root-only; nothing is copied). Logs: `journalctl -u r2-buckets-mirror.service`.
+  `dest-perms` (the mirror directory could not be made 0700 or is not owned by root; nothing is
+  copied). Logs: `journalctl -u r2-buckets-mirror.service`.
 - Env file `/etc/r2-buckets-mirror/env` (0600): `RCLONE_CONFIG_R2_*` as above but from `/homelab`
   `R2_MIRROR_*` (endpoint from `/db-backup` `MIRROR_R2_ENDPOINT`), `HEARTBEAT_TOKEN` and
   `HEARTBEAT_URL=https://monitor.bookchaowalit.com/heartbeat/r2-buckets-mirror`.
