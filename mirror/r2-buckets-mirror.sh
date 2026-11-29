@@ -56,6 +56,7 @@ done
 [ "$repair_failed" = true ] && problems+=("repair")
 for b in $buckets; do
   vdir="$DEST/versions/$run_id/$b"
+  copy_start=$(date +%s)
   # Default size + modification time: every PUT to R2 sets a new time, so a rewrite of the same
   # size is still copied. (--checksum would fall back to size alone for the many lake objects
   # that carry no MD5.)
@@ -71,7 +72,11 @@ for b in $buckets; do
   # One-way: every R2 object must be here, by MD5 where R2 has one, else by size (most lake
   # objects are multipart uploads without an MD5; a content check of those would download the
   # whole lake every night). The log line counts how many were compared by size only.
-  if ! check_log="$(rclone check "r2:$b" "$DEST/current/$b" --one-way --checkers 32 --s3-no-check-bucket --log-level NOTICE 2>&1)"; then
+  # Objects written to R2 after this bucket's copy began (the lake writes hourly) are left to the
+  # next run: --min-age skips anything newer than the copy start.
+  age=$(( $(date +%s) - copy_start + 1 ))
+  if ! check_log="$(rclone check "r2:$b" "$DEST/current/$b" --one-way --checkers 32 --use-server-modtime \
+    --min-age "${age}s" --s3-no-check-bucket --log-level NOTICE 2>&1)"; then
     problems+=("check:$b")
   fi
   grep -i 'could not be checked' <<<"$check_log" | sed "s/^/$b: /" || true

@@ -145,7 +145,8 @@ lake, media, bot state), so losing the Cloudflare account does not lose them eit
   copied). After each bucket, `rclone check --one-way` compares by MD5 where R2 has one and by
   size otherwise: most lake objects are multipart uploads with no MD5 (measured 2026-11-29: 1,205
   of 1,207 in `x-intel-lake`), and a content check of those would download the whole lake every
-  night. The log names how many were size-only. Known gap: no content check of no-MD5 objects.
+  night. The log names how many were size-only. Objects written to R2 after the bucket's copy began
+  are skipped by the check (`--min-age`) and arrive the next night. Known gap: no content check of no-MD5 objects.
 - A run that died between moving an old copy aside and downloading its replacement is repaired
   at the start of the next run: keys found in `versions/` but missing from `current/` are put back;
   if that repair fails the run reports `repair` and prunes no version folder.
