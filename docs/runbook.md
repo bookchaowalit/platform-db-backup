@@ -137,21 +137,26 @@ lake, media, bot state), so losing the Cloudflare account does not lose them eit
   Cloudflare dashboard **and** to the list file; until then the run fails `copy:<bucket>`.
 - **Copy, never sync**: objects deleted in R2 stay. Unlike `db-backups`, lake objects can be
   rewritten, so a changed object is copied and the previous local copy moves to
-  `versions/<date>/<bucket>/`, kept 90 days. Layout: `/var/lib/r2-buckets-mirror/{current,versions}` (0700).
+  `versions/<run>/<bucket>/` (one folder per run, UTC timestamp), kept 90 days. If a
+  download fails, the old copy is put back into `current/`. Layout: `/var/lib/r2-buckets-mirror/{current,versions}` (0700).
 - The objects are **not** encrypted (they are not in R2 either); the directory is root-only on a
   LAN-only host.
-- After each bucket, `rclone check --one-way` by hash; a size-only comparison fails as
-  `check-hash:<bucket>`.
+- Copies compare by MD5 (`--checksum`). After each bucket, `rclone check --one-way` by hash;
+  objects with no MD5 (multipart uploads) are compared by downloading them (`--download`).
 - Heartbeat `r2-buckets-mirror` (26 h); `ok:false` names `copy:<bucket>`, `check:<bucket>` or
-  `list-unreadable`/`list-empty`. Logs: `journalctl -u r2-buckets-mirror.service`.
+  `list-unreadable`/`list-empty`/`list-invalid` (a line that is not a bucket name) or
+  `dest-perms` (the mirror directory could not be made root-only; nothing is copied). Logs: `journalctl -u r2-buckets-mirror.service`.
 - Env file `/etc/r2-buckets-mirror/env` (0600): `RCLONE_CONFIG_R2_*` as above but from `/homelab`
   `R2_MIRROR_*` (endpoint from `/db-backup` `MIRROR_R2_ENDPOINT`), `HEARTBEAT_TOKEN` and
   `HEARTBEAT_URL=https://monitor.bookchaowalit.com/heartbeat/r2-buckets-mirror`.
 - Install: copy `mirror/r2-buckets-mirror.sh` to `/usr/local/bin/`, the two units to
   `/etc/systemd/system/`, write the env and list files, then
   `systemctl daemon-reload && systemctl enable --now r2-buckets-mirror.timer`.
-- Restore: `rclone copy /var/lib/r2-buckets-mirror/current/<bucket> r2:<bucket>` with a **write**
-  token (the mirror token cannot write), or read the files directly; they are plain objects.
+- `current/` deliberately keeps objects that were deleted in R2, so never copy a whole bucket
+  folder straight back. Restore into a **new staging bucket** (with a write token; the mirror
+  token cannot write), list and pick the keys you want, then copy those into the live bucket.
+  Older copies of a key are under `versions/<run>/<bucket>/` (newest run folder first). The files
+  are plain objects and can also be read directly.
 
 ### Restore from the mirror when R2 is unavailable
 
