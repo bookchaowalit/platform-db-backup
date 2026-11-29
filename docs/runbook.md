@@ -123,6 +123,36 @@ does not lose the backups.
   `/etc/db-backups-mirror/expected` (one target per line) and `retired`, then
   `systemctl daemon-reload && systemctl enable --now db-backups-mirror.timer`.
 
+### Data buckets (second copy of the other R2 buckets, since 2026-11-29)
+
+The same host also keeps a second copy of the R2 buckets that are not database backups (the data
+lake, media, bot state), so losing the Cloudflare account does not lose them either.
+
+- `/usr/local/bin/r2-buckets-mirror.sh`, run by `r2-buckets-mirror.timer` daily at 21:30 UTC
+  (04:30 Bangkok). Bucket list: `/etc/r2-buckets-mirror/buckets`, one name per line, kept on the
+  host only. `db-backups` is left out (it has the mirror above); so is the bucket that holds this
+  host's own off-site file backup.
+- **Read-only** account token `homelab-r2-buckets-mirror-ro`, scoped to the listed buckets
+  (Infisical `/homelab` `R2_MIRROR_*`). To add a bucket, add it to the token's resources in the
+  Cloudflare dashboard **and** to the list file; until then the run fails `copy:<bucket>`.
+- **Copy, never sync**: objects deleted in R2 stay. Unlike `db-backups`, lake objects can be
+  rewritten, so a changed object is copied and the previous local copy moves to
+  `versions/<date>/<bucket>/`, kept 90 days. Layout: `/var/lib/r2-buckets-mirror/{current,versions}` (0700).
+- The objects are **not** encrypted (they are not in R2 either); the directory is root-only on a
+  LAN-only host.
+- After each bucket, `rclone check --one-way` by hash; a size-only comparison fails as
+  `check-hash:<bucket>`.
+- Heartbeat `r2-buckets-mirror` (26 h); `ok:false` names `copy:<bucket>`, `check:<bucket>` or
+  `list-unreadable`/`list-empty`. Logs: `journalctl -u r2-buckets-mirror.service`.
+- Env file `/etc/r2-buckets-mirror/env` (0600): `RCLONE_CONFIG_R2_*` as above but from `/homelab`
+  `R2_MIRROR_*` (endpoint from `/db-backup` `MIRROR_R2_ENDPOINT`), `HEARTBEAT_TOKEN` and
+  `HEARTBEAT_URL=https://monitor.bookchaowalit.com/heartbeat/r2-buckets-mirror`.
+- Install: copy `mirror/r2-buckets-mirror.sh` to `/usr/local/bin/`, the two units to
+  `/etc/systemd/system/`, write the env and list files, then
+  `systemctl daemon-reload && systemctl enable --now r2-buckets-mirror.timer`.
+- Restore: `rclone copy /var/lib/r2-buckets-mirror/current/<bucket> r2:<bucket>` with a **write**
+  token (the mirror token cannot write), or read the files directly; they are plain objects.
+
 ### Restore from the mirror when R2 is unavailable
 
 Both `restore.sh` and `restore-drill.sh` read through the rclone remote `r2:`. Point that remote

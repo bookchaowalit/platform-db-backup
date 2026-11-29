@@ -1,0 +1,11 @@
+[Unit]
+Description=Second copy of the R2 data buckets (read-only token, copy-only, versioned)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/r2-buckets-mirror.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=4h
