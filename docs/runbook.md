@@ -141,11 +141,14 @@ lake, media, bot state), so losing the Cloudflare account does not lose them eit
   download fails, the old copy is put back into `current/`. Layout: `/var/lib/r2-buckets-mirror/{current,versions}` (0700).
 - The objects are **not** encrypted (they are not in R2 either); the directory is root-only on a
   LAN-only host.
-- Copies compare by MD5 (`--checksum`). After each bucket, `rclone check --one-way` by hash;
-  objects with no MD5 (multipart uploads) are compared by downloading only those keys
-  (`--download --files-from`); any that differ are fetched again and checked once more.
+- Copies compare size and modification time (every PUT to R2 sets a new time, so a rewrite is
+  copied). After each bucket, `rclone check --one-way` compares by MD5 where R2 has one and by
+  size otherwise: most lake objects are multipart uploads with no MD5 (measured 2026-11-29: 1,205
+  of 1,207 in `x-intel-lake`), and a content check of those would download the whole lake every
+  night. The log names how many were size-only. Known gap: no content check of no-MD5 objects.
 - A run that died between moving an old copy aside and downloading its replacement is repaired
-  at the start of the next run: keys found in `versions/` but missing from `current/` are put back.
+  at the start of the next run: keys found in `versions/` but missing from `current/` are put back;
+  if that repair fails the run reports `repair` and prunes no version folder.
 - Heartbeat `r2-buckets-mirror` (26 h); `ok:false` names `copy:<bucket>`, `check:<bucket>` or
   `list-unreadable`/`list-empty`/`list-invalid` (a line that is not a bucket name) or
   `dest-perms` (the mirror directory could not be made 0700 or is not owned by root; nothing is
