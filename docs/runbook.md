@@ -123,6 +123,49 @@ does not lose the backups.
   `/etc/db-backups-mirror/expected` (one target per line) and `retired`, then
   `systemctl daemon-reload && systemctl enable --now db-backups-mirror.timer`.
 
+### Data buckets (second copy of the other R2 buckets, since 2026-11-29)
+
+The same host also keeps a second copy of the R2 buckets that are not database backups (the data
+lake, media, bot state), so losing the Cloudflare account does not lose them either.
+
+- `/usr/local/bin/r2-buckets-mirror.sh`, run by `r2-buckets-mirror.timer` daily at 21:30 UTC
+  (04:30 Bangkok). Bucket list: `/etc/r2-buckets-mirror/buckets`, one name per line, kept on the
+  host only. `db-backups` is left out (it has the mirror above); so is the bucket that holds this
+  host's own off-site file backup.
+- **Read-only** account token `homelab-r2-buckets-mirror-ro`, scoped to the listed buckets
+  (Infisical `/homelab` `R2_MIRROR_*`). To add a bucket, add it to the token's resources in the
+  Cloudflare dashboard **and** to the list file; until then the run fails `copy:<bucket>`.
+- **Copy, never sync**: objects deleted in R2 stay. Unlike `db-backups`, lake objects can be
+  rewritten, so a changed object is copied and the previous local copy moves to
+  `versions/<run>/<bucket>/` (one folder per run, UTC timestamp), kept 90 days. If a
+  download fails, the old copy is put back into `current/`. Layout: `/var/lib/r2-buckets-mirror/{current,versions}` (0700).
+- The objects are **not** encrypted (they are not in R2 either); the directory is root-only on a
+  LAN-only host.
+- Copies compare size and modification time (every PUT to R2 sets a new time, so a rewrite is
+  copied). After each bucket, `rclone check --one-way` compares by MD5 where R2 has one and by
+  size otherwise: most lake objects are multipart uploads with no MD5 (measured 2026-11-29: 1,205
+  of 1,207 in `x-intel-lake`), and a content check of those would download the whole lake every
+  night. The log names how many were size-only. Objects written to R2 after the bucket's copy began
+  are skipped by the check (`--min-age`) and arrive the next night. Known gap: no content check of no-MD5 objects.
+- A run that died between moving an old copy aside and downloading its replacement is repaired
+  at the start of the next run: keys found in `versions/` but missing from `current/` are put back;
+  if that repair fails the run reports `repair` and prunes no version folder.
+- Heartbeat `r2-buckets-mirror` (26 h); `ok:false` names `copy:<bucket>`, `check:<bucket>` or
+  `list-unreadable`/`list-empty`/`list-invalid` (a line that is not a bucket name) or
+  `dest-perms` (the mirror directory could not be made 0700 or is not owned by root; nothing is
+  copied). Logs: `journalctl -u r2-buckets-mirror.service`.
+- Env file `/etc/r2-buckets-mirror/env` (0600): `RCLONE_CONFIG_R2_*` as above but from `/homelab`
+  `R2_MIRROR_*` (endpoint from `/db-backup` `MIRROR_R2_ENDPOINT`), `HEARTBEAT_TOKEN` and
+  `HEARTBEAT_URL=https://monitor.bookchaowalit.com/heartbeat/r2-buckets-mirror`.
+- Install: copy `mirror/r2-buckets-mirror.sh` to `/usr/local/bin/`, the two units to
+  `/etc/systemd/system/`, write the env and list files, then
+  `systemctl daemon-reload && systemctl enable --now r2-buckets-mirror.timer`.
+- `current/` deliberately keeps objects that were deleted in R2, so never copy a whole bucket
+  folder straight back. Restore into a **new staging bucket** (with a write token; the mirror
+  token cannot write), list and pick the keys you want, then copy those into the live bucket.
+  Older copies of a key are under `versions/<run>/<bucket>/` (newest run folder first). The files
+  are plain objects and can also be read directly.
+
 ### Restore from the mirror when R2 is unavailable
 
 Both `restore.sh` and `restore-drill.sh` read through the rclone remote `r2:`. Point that remote
