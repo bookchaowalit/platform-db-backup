@@ -24,13 +24,13 @@ target_basis=explicit
 if [ -z "${DRILL_TARGETS:-}" ]; then
   listing="$(rclone lsf --dirs-only "r2:$BACKUP_BUCKET/daily/" 2>/dev/null)" \
     || fail_target_selection target-discovery "could not list daily backups"
-  expected="$(restore_drill_targets "" "${DRILL_EXPECTED_TARGETS:-}")" \
+  expected_aliases="$(restore_drill_targets "" "${DRILL_EXPECTED_TARGETS:-}")" \
     || fail_target_selection target-configuration "invalid expected backup alias"
-  DRILL_TARGETS="$(restore_drill_targets "$listing" "$expected")" \
+  DRILL_TARGETS="$(restore_drill_targets "$listing" "$expected_aliases")" \
     || fail_target_selection target-discovery "invalid directory name in daily backups"
   [ -n "$DRILL_TARGETS" ] || fail_target_selection target-discovery "no backup targets found"
   target_basis=discovered
-  [ -z "$expected" ] || target_basis=expected-and-discovered
+  [ -z "$expected_aliases" ] || target_basis='expected-and-discovered'
 fi
 export DRILL_TARGETS
 

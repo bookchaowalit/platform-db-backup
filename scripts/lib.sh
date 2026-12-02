@@ -65,10 +65,10 @@ valid_manifest() {
 # Combine bucket directory names and configured backup aliases into a drill target list.
 restore_drill_targets() {
   local target
-  local -a discovered=() expected=() targets=()
+  local -a discovered=() expected_targets=() targets=()
   mapfile -t discovered <<<"$1"
-  read -r -a expected <<<"${2//$'\n'/ }"
-  for target in "${discovered[@]}" "${expected[@]}"; do
+  read -r -a expected_targets <<<"${2//$'\n'/ }"
+  for target in "${discovered[@]}" "${expected_targets[@]}"; do
     target="${target%/}"
     [ -n "$target" ] || continue
     [[ "$target" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
