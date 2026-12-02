@@ -12,18 +12,27 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "restore-drill-local.
 
 
 class RestoreDrillTargetsTests(unittest.TestCase):
-    def run_drill(self, listing="present/\n", expected="", explicit="", listing_status="0"):
+    def run_drill(
+        self, listing="present/\n", expected="", explicit="", listing_status="0",
+        manifest="2026-12-02T030000-1234.dump.manifest.tsv.age", manifest_listing_status="0",
+        max_age_hours="36", backup_tz="Asia/Bangkok", drill_tz="",
+    ):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             fixtures = {
                 "find": 'printf "%s\n" "$FIXTURE_BIN"',
                 "initdb": 'touch "${0%/*}/started"',
                 "pg_ctl": "exit 0",
+                "date": '''if [ "$#" -eq 1 ] && [ "$1" = "+%s" ]; then
+  exec /usr/bin/date -d '2026-12-02 03:00:00 UTC' +%s
+fi
+exec /usr/bin/date "$@"''',
                 "rclone": '''case "$1:$2" in
   lsf:--dirs-only) printf '%s' "$FIXTURE_LISTING"; exit "$FIXTURE_LISTING_STATUS" ;;
   lsf:--files-only)
     if [ "$3" = "r2:fixture/daily/present/" ]; then
-      printf '2026-12-02T030000-1234.dump.manifest.tsv.age\n'
+      printf '%s\n' "$FIXTURE_MANIFEST"
+      exit "$FIXTURE_MANIFEST_LISTING_STATUS"
     fi ;;
   copyto:--s3-no-check-bucket)
     case "$3" in
@@ -54,12 +63,18 @@ exit 1''',
                 ["bash", str(SCRIPT)],
                 env={
                     "PATH": f"{root}{os.pathsep}/usr/bin:/bin",
+                    "TMPDIR": str(root),
                     "FIXTURE_BIN": str(root),
                     "FIXTURE_LISTING": listing,
                     "FIXTURE_LISTING_STATUS": listing_status,
+                    "FIXTURE_MANIFEST": manifest,
+                    "FIXTURE_MANIFEST_LISTING_STATUS": manifest_listing_status,
                     "BACKUP_BUCKET": "fixture",
                     "DRILL_EXPECTED_TARGETS": expected,
                     "DRILL_TARGETS": explicit,
+                    "DRILL_MAX_BACKUP_AGE_HOURS": max_age_hours,
+                    "DRILL_BACKUP_TZ": drill_tz,
+                    "BACKUP_TZ": backup_tz,
                     "AGE_IDENTITY": "fixture-only-placeholder",
                     "HEARTBEAT_URL": "https://fixture.invalid/heartbeat",
                 },
@@ -116,6 +131,51 @@ exit 1''',
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(heartbeat["failed"], ["target-configuration"])
         self.assertFalse(started)
+
+    def test_stale_backup_is_restored_but_fails_the_freshness_gate(self):
+        result, heartbeat, _ = self.run_drill(manifest="2026-11-30T180000-abcd.dump.manifest.tsv.age")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(heartbeat["ok"])
+        self.assertEqual(heartbeat["failed"], ["present"])
+        self.assertEqual(heartbeat["passed"], [])
+        self.assertEqual(heartbeat["stale"], [{"target": "present", "backup_age_seconds": 40 * 3600}])
+        self.assertEqual(heartbeat["backup_age_limit_seconds"], 36 * 3600)
+        self.assertIn("rows match the manifest", result.stdout)
+
+    def test_legacy_minute_stamp_is_accepted_at_the_limit(self):
+        result, heartbeat, _ = self.run_drill(
+            manifest="2026-12-01T1500.dump.manifest.tsv.age", max_age_hours="012", drill_tz="UTC",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(heartbeat["passed"][0]["backup_age_seconds"], 12 * 3600)
+        self.assertEqual(heartbeat["stale"], [])
+
+    def test_future_or_invalid_manifest_timestamp_fails(self):
+        for stamp in ("2026-12-02T100100-abcd", "2026-02-30T020000-abcd"):
+            with self.subTest(stamp=stamp):
+                result, heartbeat, _ = self.run_drill(manifest=f"{stamp}.dump.manifest.tsv.age")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(heartbeat["failed"], ["present"])
+                self.assertEqual(heartbeat["passed"], [])
+                self.assertNotIn("rows match the manifest", result.stdout)
+
+    def test_error_listing_one_target_rejects_even_partial_manifest_output(self):
+        result, heartbeat, _ = self.run_drill(manifest_listing_status="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(heartbeat["failed"], ["present"])
+        self.assertEqual(heartbeat["passed"], [])
+        self.assertIn("could not list daily backups", result.stdout)
+
+    def test_invalid_freshness_configuration_exits_with_config_error(self):
+        for override, message in (
+            ({"max_age_hours": "0"}, "DRILL_MAX_BACKUP_AGE_HOURS"),
+            ({"drill_tz": "Invalid/Timezone"}, "timezone"),
+        ):
+            with self.subTest(override=override):
+                result, heartbeat, _ = self.run_drill(**override)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(message, result.stdout)
+                self.assertEqual(heartbeat, {})
 
 
 if __name__ == "__main__":

@@ -6,12 +6,13 @@ FROM postgres:18-bookworm
 # docker-entrypoint.sh to start a postgres server, which this image never does (CMD runs the
 # scripts as the dbbackup user), and its Go runtime is what the Trivy image scan flags.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       age \
       ca-certificates \
       curl \
       default-mysql-client \
       jq \
+      tzdata \
       unzip \
  && apt-get upgrade -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/* \
