@@ -51,6 +51,18 @@ For an ad hoc subset, use `DRILL_TARGETS`. Both the log and heartbeat include `t
 `expected-and-discovered` result and reconcile its target results to the nightly job inventories
 when recording fleet coverage. A discovery-only run reports the targets found in the bucket.
 
+**Backup freshness.** Each target uses the newest daily manifest from a successful listing.
+The drill measures age from the backup run's timestamp in the object name, using
+`DRILL_BACKUP_TZ` (defaults to `BACKUP_TZ`, then `Asia/Bangkok`). Set it to the IANA timezone
+used by the selected backup jobs. The default age limit is 36 hours to match the daily mirror.
+Set `DRILL_MAX_BACKUP_AGE_HOURS` to override it. The drill verifies stale copies in scratch
+storage and reports those targets as failures even when the row counts match. A listing error
+or a missing, invalid or future timestamp fails that target.
+
+The heartbeat includes `backup_age_limit_seconds`, the ages of verified fresh copies in
+`passed`, and the targets with over-age copies in `stale`. Use the staging acceptance
+procedure below to measure the service's actual data loss and elapsed recovery time.
+
 **Manual (ad hoc, or if the automated service is removed):**
 
 

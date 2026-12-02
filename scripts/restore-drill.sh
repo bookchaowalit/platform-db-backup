@@ -10,6 +10,8 @@
 #   DRILL_TARGETS          space-separated backup target names, e.g. "empire ev3 tma"
 #   DRILL_PG_ADMIN_URL     postgres://… of a scratch PostgreSQL server (user may CREATE DATABASE)
 #   DRILL_MYSQL_ADMIN_URL  mysql://… of a scratch MySQL server (user may CREATE DATABASE)
+#   DRILL_MAX_BACKUP_AGE_HOURS  freshness limit for the daily backup run timestamp (default 36)
+#   DRILL_BACKUP_TZ        writer's IANA timezone (defaults to BACKUP_TZ, then Asia/Bangkok)
 #   AGE_IDENTITY           age private key (content). Give this only to the drill service, and
 #                          remove the service after the drill
 #   BACKUP_BUCKET, RCLONE_CONFIG_R2_*, HEARTBEAT_URL, HEARTBEAT_TOKEN as for backup.sh
@@ -28,9 +30,20 @@ if [ "${#targets[@]}" -eq 0 ] || [ -z "${AGE_IDENTITY:-}" ] || [ -z "${BACKUP_BU
   exit 2
 fi
 target_basis="${DRILL_TARGET_BASIS:-explicit}"
+age_hours="${DRILL_MAX_BACKUP_AGE_HOURS:-36}"
+backup_timezone="${DRILL_BACKUP_TZ:-${BACKUP_TZ:-Asia/Bangkok}}"
+if [[ ! "$age_hours" =~ ^[0-9]{1,9}$ ]] || (( 10#$age_hours < 1 )); then
+  log "FATAL DRILL_MAX_BACKUP_AGE_HOURS must be a positive whole number of hours"
+  exit 2
+fi
+if [[ ! "$backup_timezone" =~ ^[[:alnum:]_+-]+(/[[:alnum:]_+-]+)*$ || ! -f "/usr/share/zoneinfo/$backup_timezone" ]]; then
+  log "FATAL the backup timezone must name an installed IANA timezone"
+  exit 2
+fi
+age_limit_seconds=$((10#$age_hours * 3600))
 log "TARGETS basis=$target_basis count=${#targets[@]}"
 
-work="$(mktemp -d)"
+work="$(mktemp -d)" || { log "FATAL could not create the drill workspace"; exit 2; }
 run_id="$(date -u +%Y%m%d%H%M%S)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
 owned_pg=()     # scratch databases this run created; only these are ever dropped
 owned_mysql=()
@@ -61,8 +74,21 @@ trap 'drop_owned; rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 ( umask 077 && printf '%s\n' "$AGE_IDENTITY" >"$work/identity" )
 
+manifest_epoch() {
+  local name="$1" pattern
+  # Nightly keys include seconds and a random suffix. Legacy keys have minute precision.
+  pattern='^([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2})([0-9]{2})(([0-9]{2})-[0-9a-f]{4})?\.(light\.)?(dump|sql\.gz)\.manifest\.tsv\.age$'
+  [[ "$name" =~ $pattern ]] || return 1
+  TZ="$backup_timezone" date -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[5]:-00}" +%s 2>/dev/null
+}
+
+clear_artifacts() {
+  rm -f "$work"/backup* "$work"/manifest.age "$work"/*.tsv "$work/restore.sql"
+}
+
 failed=()
 results=()
+stale=()
 index=0
 
 for target in "${targets[@]}"; do
@@ -77,12 +103,30 @@ for target in "${targets[@]}"; do
   log "START $target"
 
   # Newest manifest first: a manifest is uploaded only after its dump, so its dump is complete.
-  manifest="$(rclone lsf --files-only "r2:$BACKUP_BUCKET/daily/$target/" 2>/dev/null \
-    | grep '\.manifest\.tsv\.age$' | sort | tail -n 1)"
+  if ! listing="$(rclone lsf --files-only "r2:$BACKUP_BUCKET/daily/$target/" 2>/dev/null)"; then
+    log "FAIL $target: could not list daily backups"
+    failed+=("$target")
+    continue
+  fi
+  manifest="$(printf '%s\n' "$listing" | grep '\.manifest\.tsv\.age$' | LC_ALL=C sort | tail -n 1)"
   if [ -z "$manifest" ]; then
     log "FAIL $target: no daily backup with a manifest found"
     failed+=("$target")
     continue
+  fi
+  if ! backup_epoch="$(manifest_epoch "$manifest")"; then
+    log "FAIL $target: daily manifest has an invalid backup timestamp"
+    failed+=("$target")
+    continue
+  fi
+  backup_age_seconds=$(( $(date +%s) - backup_epoch ))
+  if [ "$backup_age_seconds" -lt 0 ]; then
+    log "FAIL $target: daily manifest has a future backup timestamp"
+    failed+=("$target")
+    continue
+  fi
+  if [ "$backup_age_seconds" -gt "$age_limit_seconds" ]; then
+    stale+=("$target:$backup_age_seconds")
   fi
   # A light dump (BACKUP_SKIP_DATA) leaves some tables' rows out; drill the newest full dump of
   # that target instead (in monthly/), which holds every row. Until one exists, drill the light one.
@@ -103,6 +147,7 @@ for target in "${targets[@]}"; do
     || ! valid_manifest "$work/expected.tsv"; then
     log "FAIL $target: could not download, decrypt or read $latest and its manifest"
     failed+=("$target")
+    clear_artifacts
     continue
   fi
 
@@ -112,6 +157,7 @@ for target in "${targets[@]}"; do
       if [ -z "${DRILL_PG_ADMIN_URL:-}" ]; then
         log "FAIL $target: DRILL_PG_ADMIN_URL is required for PostgreSQL targets"
         failed+=("$target")
+        clear_artifacts
         continue
       fi
       scratch="$(pg_url_with_database "$DRILL_PG_ADMIN_URL" "$scratch_db")"
@@ -132,6 +178,7 @@ for target in "${targets[@]}"; do
       if [ -z "${DRILL_MYSQL_ADMIN_URL:-}" ]; then
         log "FAIL $target: DRILL_MYSQL_ADMIN_URL is required for MySQL targets"
         failed+=("$target")
+        clear_artifacts
         continue
       fi
       if mysql_admin --execute="CREATE DATABASE \`$scratch_db\`"; then
@@ -158,15 +205,20 @@ for target in "${targets[@]}"; do
     tables="$(wc -l <"$work/expected.tsv")"
     rows="$(awk -F'\t' '{s += $2} END {print s + 0}' "$work/expected.tsv")"
     if diff -q "$work/expected.tsv" "$work/actual.tsv" >/dev/null; then
-      log "OK $target $tier/$latest: $tables tables, $rows rows match the manifest (${seconds}s)"
-      results+=("$target:$tables:$rows:${seconds}")
+      if [ "$backup_age_seconds" -gt "$age_limit_seconds" ]; then
+        log "FAIL $target $tier/$latest: backup age ${backup_age_seconds}s exceeds ${age_limit_seconds}s. $tables tables, $rows rows match the manifest (${seconds}s)"
+        failed+=("$target")
+      else
+        log "OK $target $tier/$latest: $tables tables, $rows rows match the manifest (${seconds}s, age ${backup_age_seconds}s)"
+        results+=("$target:$tables:$rows:$seconds:$backup_age_seconds")
+      fi
     else
       log "FAIL $target $latest: restored row counts differ from the manifest (${seconds}s):"
       diff "$work/expected.tsv" "$work/actual.tsv" | head -n 20
       failed+=("$target")
     fi
   fi
-  rm -f "$work"/backup* "$work"/manifest.age "$work"/*.tsv "$work/restore.sql"
+  clear_artifacts
 done
 
 if [ "$cleanup_failed" = 1 ]; then
@@ -176,15 +228,20 @@ fi
 
 ok=true
 [ "${#failed[@]}" -gt 0 ] && ok=false
-log "DONE ok=$ok passed=${#results[@]} failed=${#failed[@]}"
+log "DONE ok=$ok passed=${#results[@]} failed=${#failed[@]} stale=${#stale[@]}"
 
 if [ -n "${HEARTBEAT_URL:-}" ]; then
   failed_json="$(printf '%s\n' "${failed[@]+"${failed[@]}"}" | jq -R . | jq -sc 'map(select(length > 0))')"
-  passed_json="$(printf '%s\n' "${results[@]+"${results[@]}"}" | jq -R 'split(":") | select(length == 4)
-    | {target: .[0], tables: (.[1] | tonumber), rows: (.[2] | tonumber), seconds: (.[3] | tonumber)}' | jq -sc .)"
+  passed_json="$(printf '%s\n' "${results[@]+"${results[@]}"}" | jq -R 'split(":") | select(length == 5)
+    | {target: .[0], tables: (.[1] | tonumber), rows: (.[2] | tonumber), seconds: (.[3] | tonumber),
+       backup_age_seconds: (.[4] | tonumber)}' | jq -sc .)"
+  stale_json="$(printf '%s\n' "${stale[@]+"${stale[@]}"}" | jq -R 'split(":") | select(length == 2)
+    | {target: .[0], backup_age_seconds: (.[1] | tonumber)}' | jq -sc .)"
   body="$(jq -nc --argjson ok "$ok" --argjson failed "$failed_json" --argjson passed "$passed_json" \
+    --argjson stale "$stale_json" --argjson backup_age_limit_seconds "$age_limit_seconds" \
     --arg target_basis "$target_basis" --argjson target_count "${#targets[@]}" \
     '{job: "restore-drill", ok: $ok, target_basis: $target_basis, target_count: $target_count,
+      backup_age_limit_seconds: $backup_age_limit_seconds, stale: $stale,
       passed: $passed, failed: $failed}')"
   curl --silent --show-error --fail --max-time 20 --retry 3 \
     -H "Authorization: Bearer ${HEARTBEAT_TOKEN:-}" -H 'Content-Type: application/json' \
