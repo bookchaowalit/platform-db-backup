@@ -18,7 +18,7 @@ provider's restore window.
 | Weekly | Sunday's dump | 56 days (8 weeks) | `weekly/` |
 | Monthly | the dump of the 1st | 365 days (12 months) | `monthly/` |
 
-Object names: `<tier>/<target>/<YYYY-MM-DDTHHMM>.<dump|sql.gz>.age`.
+New object names use `<tier>/<target>/<YYYY-MM-DDTHHMMSS>-<random>.<dump|sql.gz>.age`.
 
 ## Configuration (Railway service variables)
 
@@ -84,6 +84,10 @@ and newer.
 
 Always restore into a scratch database (for example a Neon branch) first and check it. Restoring
 over production needs a written restore decision. See `docs/runbook.md`.
+
+For the monthly drill, `DRILL_EXPECTED_TARGETS` lists backup aliases independently of the
+bucket. The [runbook](docs/runbook.md#restore-drill-monthly-automated-since-2026-11-18-the-restore-drill-heartbeat-alerts-after-35-days)
+describes coverage and the [hosted staging acceptance checks](docs/runbook.md#hosted-staging-acceptance-for-database-recovery).
 
 ## Known limits (accepted, fail-safe)
 
