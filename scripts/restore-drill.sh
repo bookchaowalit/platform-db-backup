@@ -27,6 +27,8 @@ if [ "${#targets[@]}" -eq 0 ] || [ -z "${AGE_IDENTITY:-}" ] || [ -z "${BACKUP_BU
   log "FATAL DRILL_TARGETS, AGE_IDENTITY and BACKUP_BUCKET are required"
   exit 2
 fi
+target_basis="${DRILL_TARGET_BASIS:-explicit}"
+log "TARGETS basis=$target_basis count=${#targets[@]}"
 
 work="$(mktemp -d)"
 run_id="$(date -u +%Y%m%d%H%M%S)$(od -An -N2 -tx1 /dev/urandom | tr -d ' \n')"
@@ -181,7 +183,9 @@ if [ -n "${HEARTBEAT_URL:-}" ]; then
   passed_json="$(printf '%s\n' "${results[@]+"${results[@]}"}" | jq -R 'split(":") | select(length == 4)
     | {target: .[0], tables: (.[1] | tonumber), rows: (.[2] | tonumber), seconds: (.[3] | tonumber)}' | jq -sc .)"
   body="$(jq -nc --argjson ok "$ok" --argjson failed "$failed_json" --argjson passed "$passed_json" \
-    '{job: "restore-drill", ok: $ok, passed: $passed, failed: $failed}')"
+    --arg target_basis "$target_basis" --argjson target_count "${#targets[@]}" \
+    '{job: "restore-drill", ok: $ok, target_basis: $target_basis, target_count: $target_count,
+      passed: $passed, failed: $failed}')"
   curl --silent --show-error --fail --max-time 20 --retry 3 \
     -H "Authorization: Bearer ${HEARTBEAT_TOKEN:-}" -H 'Content-Type: application/json' \
     --data "$body" "$HEARTBEAT_URL" >/dev/null 2>&1 || log "WARN heartbeat failed"

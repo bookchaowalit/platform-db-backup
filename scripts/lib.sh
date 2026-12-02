@@ -62,6 +62,23 @@ valid_manifest() {
   [ -f "$1" ] && ! grep -qvE $'^[^\t]+\t[0-9]+$' "$1"
 }
 
+# Combine bucket directory names and configured backup aliases into a drill target list.
+restore_drill_targets() {
+  local target
+  local -a discovered=() expected=() targets=()
+  mapfile -t discovered <<<"$1"
+  read -r -a expected <<<"${2//$'\n'/ }"
+  for target in "${discovered[@]}" "${expected[@]}"; do
+    target="${target%/}"
+    [ -n "$target" ] || continue
+    [[ "$target" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
+    targets+=("$target")
+  done
+  if [ "${#targets[@]}" -gt 0 ]; then
+    printf '%s\n' "${targets[@]}" | LC_ALL=C sort -u | paste -sd ' ' -
+  fi
+}
+
 # pg_restore emits `SET transaction_timeout = 0;` in the script preamble; servers before 17
 # reject it. Remove it only from the preamble (before the first CREATE/ALTER/COPY/SELECT), so a
 # data row that happens to start with the same text is never touched.
