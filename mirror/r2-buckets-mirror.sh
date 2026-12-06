@@ -54,7 +54,7 @@ repair_failed=false
 if ! vruns="$(find "$DEST/versions" -mindepth 1 -maxdepth 1 -type d | sort -r)"; then repair_failed=true; fi
 for b in $buckets; do
   while IFS= read -r vrun; do
-    [ -n "$vrun" ] && [ -d "$vrun/$b" ] || continue
+    if [ -z "$vrun" ] || [ ! -d "$vrun/$b" ]; then continue; fi
     rclone copy "$vrun/$b" "$DEST/current/$b" --ignore-existing --log-level ERROR || repair_failed=true
   done <<<"$vruns"
 done
