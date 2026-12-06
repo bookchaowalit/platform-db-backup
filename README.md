@@ -40,7 +40,7 @@ Object names: `<tier>/<target>/<YYYY-MM-DDTHHMM>.<dump|sql.gz>.age`.
 
 | Railway service | Databases | Connection | Heartbeat job |
 |---|---|---|---|
-| `ops-backups/db-backup` | the 30 Neon databases of own services | dedicated `db_backup` role per Neon project (Neon roles inherit `pg_read_all_data` via `neon_superuser`) | `db-backup` |
+| `ops-backups/db-backup` | the 43 Neon databases of own services, plus the Supabase `x-intel` project (44 targets, 2026-12-06) | dedicated `db_backup` role per Neon project (Neon roles inherit `pg_read_all_data` via `neon_superuser`) | `db-backup` |
 | `db-backup` inside each Railway project with a database (ev3, a2n, tma, scannpop, teeparinwat) | that project's Postgres / PostGIS / MySQL | reference variable such as `${{Postgres.DATABASE_URL}}` over the private network, so no database is exposed publicly | `db-backup-<project>` |
 
 **teeparinwat builds from the work-org fork** `bookchaowalit-freelance/platform-db-backup`
