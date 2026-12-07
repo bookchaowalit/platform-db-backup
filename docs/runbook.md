@@ -93,7 +93,7 @@ R2 `db-backups` is the first copy. The homelab file server host `beelink` (192.1
 does not lose the backups.
 
 - `/usr/local/bin/db-backups-mirror.sh`, run by `db-backups-mirror.timer` daily at 20:30 UTC
-  (03:30 Bangkok, after the 19:00 UTC backup). Copies into `/var/lib/db-backups-mirror` (0700).
+  (03:30 Bangkok, after the 19:00 UTC backup). Copies into `/mnt/backup-vzdump/db-backups-mirror` (0700).
 - **Read-only** bucket-scoped R2 token (Cloudflare token `db-backups-mirror-readonly (beelink)`,
   Infisical `/db-backup` `MIRROR_R2_*`): the host can read, never write or delete, the bucket.
 - **Copy, never sync, never overwrite**: objects removed from R2 (retention, or a wipe) stay in the
@@ -138,7 +138,7 @@ lake, media, bot state), so losing the Cloudflare account does not lose them eit
 - **Copy, never sync**: objects deleted in R2 stay. Unlike `db-backups`, lake objects can be
   rewritten, so a changed object is copied and the previous local copy moves to
   `versions/<run>/<bucket>/` (one folder per run, UTC timestamp), kept 90 days. If a
-  download fails, the old copy is put back into `current/`. Layout: `/var/lib/r2-buckets-mirror/{current,versions}` (0700).
+  download fails, the old copy is put back into `current/`. Layout: `/mnt/backup-vzdump/r2-buckets-mirror/{current,versions}` (0700).
 - The objects are **not** encrypted (they are not in R2 either); the directory is root-only on a
   LAN-only host.
 - Copies compare size and modification time (every PUT to R2 sets a new time, so a rewrite is
@@ -174,7 +174,7 @@ Both `restore.sh` and `restore-drill.sh` read through the rclone remote `r2:`. P
 at a local copy of the mirror (rclone `alias`) and they run unchanged, without R2:
 
 1. On a disposable machine or container that will hold the key (never the mirror host), copy the
-   objects you need from `beelink:/var/lib/db-backups-mirror/` into `<dir>/db-backups/`, keeping
+   objects you need from `beelink:/mnt/backup-vzdump/db-backups-mirror/` into `<dir>/db-backups/`, keeping
    the `daily/<target>/` layout. For a drill, copy the newest `*.manifest.tsv.age` of each target
    and the `.age` dump with the same name stem.
 2. Set `RCLONE_CONFIG_R2_TYPE=alias`, `RCLONE_CONFIG_R2_REMOTE=<dir>`, `BACKUP_BUCKET=db-backups`
