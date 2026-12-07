@@ -12,7 +12,7 @@ set -a
 # shellcheck source=/dev/null
 . "${MIRROR_ENV_FILE:-/etc/db-backups-mirror/env}"
 set +a
-DEST="${DEST:-/var/lib/db-backups-mirror}"
+DEST="${DEST:-/mnt/backup-vzdump/db-backups-mirror}"
 KEEP_DAYS="${KEEP_DAYS:-400}"
 FRESH_HOURS="${FRESH_HOURS:-36}"
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }

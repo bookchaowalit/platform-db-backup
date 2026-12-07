@@ -2,6 +2,9 @@
 Description=Second copy of the encrypted database backups (R2 db-backups -> local)
 Wants=network-online.target
 After=network-online.target
+# The copy lives on the backup disk (since 2026-12-07, off pve-root): if that disk is not
+# mounted the run fails instead of filling the root file system.
+RequiresMountsFor=/mnt/backup-vzdump
 
 [Service]
 Type=oneshot

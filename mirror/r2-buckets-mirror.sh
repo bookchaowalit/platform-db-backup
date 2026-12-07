@@ -18,7 +18,7 @@ if ! . "${MIRROR_ENV_FILE:-/etc/r2-buckets-mirror/env}"; then
   exit 1
 fi
 set +a
-DEST="${DEST:-/var/lib/r2-buckets-mirror}"
+DEST="${DEST:-/mnt/backup-vzdump/r2-buckets-mirror}"
 BUCKETS_FILE="${BUCKETS_FILE:-/etc/r2-buckets-mirror/buckets}"
 VERSION_KEEP_DAYS="${VERSION_KEEP_DAYS:-90}"
 run_id="$(date -u +%Y-%m-%dT%H%M%SZ)"
