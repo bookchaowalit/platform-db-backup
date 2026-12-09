@@ -15,6 +15,9 @@ set +a
 DEST="${DEST:-/mnt/backup-vzdump/db-backups-mirror}"
 KEEP_DAYS="${KEEP_DAYS:-400}"
 FRESH_HOURS="${FRESH_HOURS:-36}"
+# Targets dumped on fewer days than every night (backup.sh BACKUP_DAYS_<NAME>) get their own limit:
+# one "<target> <hours>" per line, e.g. "knowledge 192" for a Sunday-only target (8 days).
+FRESH_FILE="${FRESH_FILE:-/etc/db-backups-mirror/fresh-hours}"
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 problems=()
 mkdir -p "$DEST" && chmod 700 "$DEST"
@@ -49,7 +52,7 @@ held=$(find "$DEST/daily" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/
 EXPECTED_FILE="${EXPECTED_FILE:-/etc/db-backups-mirror/expected}"
 RETIRED_FILE="${RETIRED_FILE:-/etc/db-backups-mirror/retired}"
 # A list that exists but cannot be read is a failure, not an empty list.
-for f in "$EXPECTED_FILE" "$RETIRED_FILE"; do
+for f in "$EXPECTED_FILE" "$RETIRED_FILE" "$FRESH_FILE"; do
   if [ -e "$f" ] && [ ! -r "$f" ]; then problems+=("list-unreadable"); fi
 done
 expected=$(grep -v '^#' "$EXPECTED_FILE" 2>/dev/null)
@@ -58,9 +61,12 @@ targets=$(printf '%s\n' $bucket $held $expected | grep . | sort -u | grep -vxF -
 # The newest manifest must be fresh AND have its dump (same name stem) beside it: that pair is
 # exactly what restore-drill.sh picks.
 for t in $targets; do
+  # A malformed or missing entry falls back to FRESH_HOURS: stricter, never looser.
+  hours=$(awk -v t="$t" '$1 == t && $2 ~ /^[0-9]+$/ && $2 > 0 { h = $2 } END { if (h) print h }' "$FRESH_FILE" 2>/dev/null)
+  hours="${hours:-$FRESH_HOURS}"
   # Same pick as restore-drill.sh: the newest manifest by name, which must itself be fresh.
   newest=$(find "$DEST/daily/$t" -name '*.manifest.tsv.age' 2>/dev/null | sort | tail -n 1)
-  if [ -z "$newest" ] || [ -z "$(find "$newest" -mmin -$((FRESH_HOURS * 60)))" ] \
+  if [ -z "$newest" ] || [ -z "$(find "$newest" -mmin -$((hours * 60)))" ] \
     || [ ! -s "${newest%.manifest.tsv.age}.age" ]; then
     stale+=("$t")
   fi

@@ -424,3 +424,36 @@ SQL
     echo "ensured role $role"
   done <<<"$roles"
 }
+
+# Whether a target is due today. `days` lists ISO weekdays (1 = Monday ... 7 = Sunday) separated
+# by spaces or commas; empty means every day. Exit 0 = due, 1 = not today, 2 = `days` is malformed
+# (a typo must fail the target loudly, not silently stop its backups).
+#   backup_due_today <days> <iso-weekday>
+backup_due_today() {
+  local days="${1//,/ }" today="$2" d due=1
+  [ -n "${days// /}" ] || return 0
+  for d in $days; do
+    case "$d" in
+      [1-7]) [ "$d" = "$today" ] && due=0 ;;
+      *) return 2 ;;
+    esac
+  done
+  return "$due"
+}
+
+# The extra tiers a dump made today is copied to, one per line. A nightly target: Sunday's dump
+# goes to weekly/ and the 1st's to monthly/. A target with BACKUP_DAYS runs too seldom for that
+# to catch it, so every one of its dumps goes to weekly/ and every one in days 1-7 to monthly/
+# (at least one each week and each month; an occasional second copy only expires with its tier).
+#   backup_tiers <days> <iso-weekday> <day-of-month>
+backup_tiers() {
+  local days="${1//,/ }" dow="$2" dom="$3"
+  if [ -n "${days// /}" ]; then
+    echo weekly
+    [ "${dom#0}" -le 7 ] && echo monthly
+  else
+    [ "$dow" = "7" ] && echo weekly
+    [ "$dom" = "01" ] && echo monthly
+  fi
+  return 0
+}

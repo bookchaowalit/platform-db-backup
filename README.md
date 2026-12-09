@@ -20,6 +20,19 @@ provider's restore window.
 
 Object names: `<tier>/<target>/<YYYY-MM-DDTHHMM>.<dump|sql.gz>.age`.
 
+### Weekly targets
+
+A Neon free-plan project may send out 5 GB a month. A full nightly dump of a large database can use
+that up on its own: in December 2026 the `knowledge` dumps (about 0.5 GB read per night, because
+`store_versions` keeps every version's content) used up `platform-knowledge`'s quota by the 9th and
+stopped the knowledge store until the reset. Such a target runs on Sundays only with
+`BACKUP_DAYS_<NAME>=7`; a skipped night logs `SKIP <target>` and does not fail the run. Every dump
+of such a target is also copied to `weekly/`, and every one made on days 1-7 to `monthly/`, so it
+still has a weekly and a monthly copy when it never runs on the 1st. Its daily
+copy is then up to 7 days old, so give the mirror the matching limit (`fresh-hours`, see the
+runbook) and keep another daily copy of the data where one exists (the knowledge store's documents
+are pulled to WSL and the Mac every day by `knowledge_snapshot.py`).
+
 ## Configuration (Railway service variables)
 
 | Variable | Meaning |
@@ -27,6 +40,7 @@ Object names: `<tier>/<target>/<YYYY-MM-DDTHHMM>.<dump|sql.gz>.age`.
 | `BACKUP_TARGETS` | Space-separated target names, e.g. `habits tax ev3 tma` |
 | `BACKUP_URL_<NAME>` | Connection URL for each target (`postgres://…` or `mysql://…`). `NAME` is the target upper-cased, with `-` replaced by `_` |
 | `BACKUP_SCHEMA_<NAME>` | Optional, PostgreSQL only: dump and count one schema (e.g. `x_intel` on the Supabase `x-intel` project, where a read-only role cannot dump the RLS-protected `auth` tables) |
+| `BACKUP_DAYS_<NAME>` | Optional: the ISO weekdays this target is dumped on (`1` = Monday … `7` = Sunday, spaces or commas), e.g. `7` for Sundays only. Unset or empty = every night. A value outside 1-7 fails the target. See "Weekly targets" below |
 | `AGE_RECIPIENT` | age **public** key. The private key is kept offline by the owner and never stored on Railway |
 | `BACKUP_BUCKET` | R2 bucket (`db-backups`) |
 | `RCLONE_CONFIG_R2_TYPE` | `s3` |
