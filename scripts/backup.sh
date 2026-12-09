@@ -12,6 +12,9 @@
 #   RCLONE_CONFIG_R2_*        rclone remote "r2" (type s3, provider Cloudflare)
 # Optional:
 #   BACKUP_SCHEMA_<NAME>      PostgreSQL only: dump and count this one schema (e.g. x_intel on Supabase)
+#   BACKUP_DAYS_<NAME>        ISO weekdays this target is dumped on (1 = Monday ... 7 = Sunday,
+#                             e.g. "7"); unset or empty = every night. Use it for large databases
+#                             on a plan with a monthly transfer quota (Neon free: 5 GB out per project)
 #   HEARTBEAT_URL, HEARTBEAT_TOKEN   uptime monitor heartbeat endpoint
 #   BACKUP_TZ                 timezone used for file names and the weekly/monthly copies
 #                             (default Asia/Bangkok)
@@ -48,6 +51,7 @@ trap 'rm -rf "$work"' EXIT
 
 failed=()
 succeeded=0
+skipped=0
 total_bytes=0
 
 # Each dumper writes the dump and its manifest (exact row count per table, consistent with the
@@ -91,6 +95,22 @@ for target in "${targets[@]}"; do
       ;;
   esac
 
+  days_key="BACKUP_DAYS_$(printf '%s' "$target" | tr '[:lower:]-' '[:upper:]_')"
+  backup_due_today "${!days_key:-}" "$day_of_week"
+  case $? in
+    0) ;;
+    1)
+      log "SKIP $target: not scheduled today ($days_key=${!days_key})"
+      skipped=$((skipped + 1))
+      continue
+      ;;
+    *)
+      log "FAIL $target: $days_key must list weekdays 1-7"
+      failed+=("$target")
+      continue
+      ;;
+  esac
+
   raw="$work/$target.$ext"
   enc="$raw.age"
   name="$target/$stamp.$ext.age"
@@ -129,15 +149,13 @@ for target in "${targets[@]}"; do
     rm -f "$enc" "$manifest_enc"
     continue
   fi
-  # Weekly (Sunday) and monthly (1st) copies live under their own prefixes so R2 lifecycle
-  # rules can expire each tier on its own schedule.
+  # Weekly and monthly copies live under their own prefixes so R2 lifecycle rules can expire each
+  # tier on its own schedule (backup_tiers: Sunday and the 1st, or every run of a BACKUP_DAYS target).
   copy_ok=1
-  for tier in weekly monthly; do
-    if { [ "$tier" = weekly ] && [ "$day_of_week" = "7" ]; } || { [ "$tier" = monthly ] && [ "$day_of_month" = "01" ]; }; then
-      rclone copyto --s3-no-check-bucket "$enc" "r2:$BACKUP_BUCKET/$tier/$name" \
-        && rclone copyto --s3-no-check-bucket "$manifest_enc" "r2:$BACKUP_BUCKET/$tier/$manifest_name" \
-        || copy_ok=0
-    fi
+  for tier in $(backup_tiers "${!days_key:-}" "$day_of_week" "$day_of_month"); do
+    rclone copyto --s3-no-check-bucket "$enc" "r2:$BACKUP_BUCKET/$tier/$name" \
+      && rclone copyto --s3-no-check-bucket "$manifest_enc" "r2:$BACKUP_BUCKET/$tier/$manifest_name" \
+      || copy_ok=0
   done
   if [ "$copy_ok" = 0 ]; then
     log "FAIL $target: weekly/monthly copy failed"
@@ -155,7 +173,7 @@ done
 
 ok=true
 [ "${#failed[@]}" -gt 0 ] && ok=false
-log "DONE ok=$ok succeeded=$succeeded failed=${#failed[@]} bytes=$total_bytes"
+log "DONE ok=$ok succeeded=$succeeded skipped=$skipped failed=${#failed[@]} bytes=$total_bytes"
 
 if [ -n "${HEARTBEAT_URL:-}" ]; then
   failed_json="$(printf '%s\n' "${failed[@]+"${failed[@]}"}" | jq -R . | jq -sc 'map(select(length > 0))')"

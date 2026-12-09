@@ -105,7 +105,7 @@ does not lose the backups.
 - After the copy, `rclone check --one-way` confirms every bucket object is in the mirror with the
   same MD5 (a size-only comparison, "hashes could not be checked", fails as `check-hash`). Freshness is checked against a target list that does not come from the bucket alone:
   bucket `daily/` prefixes + every target the mirror has ever held + `/etc/db-backups-mirror/expected`,
-  minus `/etc/db-backups-mirror/retired` (an unreadable list fails as `list-unreadable`). Each must have a manifest newer than 36 h **and** the dump
+  minus `/etc/db-backups-mirror/retired` (an unreadable list fails as `list-unreadable`). Each must have a manifest newer than 36 h (or the hours `/etc/db-backups-mirror/fresh-hours` gives that target, one `<target> <hours>` per line, e.g. `knowledge 192` for a Sunday-only target; a malformed line keeps 36 h) **and** the dump
   with the same name stem beside it (the pair `restore-drill.sh` picks), so a prefix deleted from R2
   or a lost dump still shows up as `stale:<target>`. **Add a new backup target to `expected`;
   retire one by adding it to `retired`.**
@@ -120,7 +120,7 @@ does not lose the backups.
   `RCLONE_CONFIG_R2_ACCESS_KEY_ID` / `RCLONE_CONFIG_R2_SECRET_ACCESS_KEY` / `RCLONE_CONFIG_R2_ENDPOINT`
   (from Infisical `/db-backup` `MIRROR_R2_*`), `HEARTBEAT_TOKEN` (Infisical `/monitoring`) and
   `HEARTBEAT_URL=https://monitor.bookchaowalit.com/heartbeat/db-backup-mirror`, create
-  `/etc/db-backups-mirror/expected` (one target per line) and `retired`, then
+  `/etc/db-backups-mirror/expected` (one target per line), `retired` and `fresh-hours`, then
   `systemctl daemon-reload && systemctl enable --now db-backups-mirror.timer`.
 
 ### Data buckets (second copy of the other R2 buckets, since 2026-11-29)
