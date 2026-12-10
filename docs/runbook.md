@@ -156,7 +156,7 @@ does not lose the backups.
 - **Copy, never sync, never overwrite**: objects removed from R2 (retention, or a wipe) stay in the
   mirror, and `--immutable` refuses to replace a mirrored object whose R2 copy changed (backup
   objects are never rewritten, so a change is damage or tampering): the run fails `copy` and the
-  mirror keeps its copy. The script prunes only its own `*.age` files under `daily/`, `weekly/`, `monthly/` older
+  mirror keeps its copy. The script prunes only its own `*.age`, `*.sums` and `*.sums.sig` files under `daily/`, `weekly/`, `monthly/` older
   than 400 days that R2 no longer holds, and never after a failed copy or bucket listing.
 - Objects stay **age-encrypted**. The host has no `AGE_IDENTITY`; the key never goes there.
 - After the copy, `rclone check --one-way` confirms every bucket object is in the mirror with the
@@ -233,7 +233,8 @@ at a local copy of the mirror (rclone `alias`) and they run unchanged, without R
 1. On a disposable machine or container that will hold the key (never the mirror host), copy the
    objects you need from `beelink:/mnt/backup-vzdump/db-backups-mirror/` into `<dir>/db-backups/`, keeping
    the `daily/<target>/` layout. For a drill, copy the newest `*.manifest.tsv.age` of each target
-   and the `.age` dump with the same name stem.
+   and the `.age` dump with the same name stem, plus the `.sums` and `.sums.sig` files with that stem
+   (needed when `BACKUP_SIGNER_PUBKEY` is set).
 2. Set `RCLONE_CONFIG_R2_TYPE=alias`, `RCLONE_CONFIG_R2_REMOTE=<dir>`, `BACKUP_BUCKET=db-backups`
    (so `r2:db-backups/daily/...` resolves to `<dir>/db-backups/daily/...`), plus `AGE_IDENTITY`
    (drill) or `AGE_IDENTITY_FILE` (restore) from Infisical `/db-backup`.
@@ -270,6 +271,27 @@ For `knowledge` (left out: `public.store_versions`, the history of every documen
 - The knowledge store's documents are also pulled to WSL and the Mac every day
   (`~/.cache/solo-empire/{knowledge-base,architecture-docs}`), a further copy of the current text.
 
+## Backup signing key
+
+Each backup is signed so a restore can tell it came from the backup job and not from someone who
+can only write the bucket (README "Backup signatures").
+
+Set-up (once):
+
+1. On a trusted machine: `ssh-keygen -t ed25519 -N '' -C db-backup-signing -f db-backup-signing`.
+2. Store the private key file's content in Infisical `/db-backup` as `BACKUP_SIGNING_KEY` and the
+   `.pub` line as `BACKUP_SIGNER_PUBKEY`; delete both local files.
+3. Set `BACKUP_SIGNING_KEY` (multi-line value) on **every** backup service: `ops-backups/db-backup`
+   and each project's `db-backup`. For the teeparinwat deployment (work workspace, built from the
+   work-org fork) use a **separate** key pair kept with that project, not this one.
+4. After the next nightly run, check each log line ends with `(signed)`. Weekly-only targets
+   (`BACKUP_DAYS_<NAME>`) need up to 7 days for their first signed backup.
+5. Only then set `BACKUP_SIGNER_PUBKEY` on the `restore-drill` service (and use it for manual
+   restores). From then on an unsigned or forged backup fails the drill and stops `restore.sh`.
+
+Backups made before step 3 have no signature. To restore one, leave `BACKUP_SIGNER_PUBKEY` unset
+for that one run, note it in the restore decision, and restore into a scratch database first.
+
 ## Rotating credentials
 
 - **R2 key:** create a new bucket-scoped token (Object Read & Write on `db-backups` only), update
@@ -277,3 +299,6 @@ For `knowledge` (left out: `public.store_versions`, the history of every documen
 - **age key pair:** generate a new pair, update `AGE_RECIPIENT` everywhere and store the new
   identity in Infisical. **Keep the old identity**: older backups can only be decrypted with it.
 - **Neon `db_backup` role:** reset its password with the Neon API and update `BACKUP_URL_*`.
+- **Backup signing key:** generate a new pair as in "Backup signing key", put the new private key on
+  every backup service, and after one signed nightly run switch `BACKUP_SIGNER_PUBKEY` on the drill.
+  Keep the old public key in Infisical: older backups only verify with it (set it for that restore).

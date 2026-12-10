@@ -22,6 +22,8 @@
 #   HEARTBEAT_URL, HEARTBEAT_TOKEN   uptime monitor heartbeat endpoint
 #   BACKUP_TZ                 timezone used for file names and the weekly/monthly copies
 #                             (default Asia/Bangkok)
+#   BACKUP_SIGNING_KEY        OpenSSH Ed25519 private key (content) that signs each backup's
+#                             checksum list (see lib.sh "Backup signatures"); unset = unsigned
 set -uo pipefail
 
 # shellcheck source=scripts/lib.sh
@@ -52,6 +54,28 @@ day_of_week="$(date +%u)"  # 7 = Sunday
 day_of_month="$(date +%d)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+
+# Restores that require signatures (BACKUP_SIGNER_PUBKEY) refuse unsigned backups.
+signing_key=""
+if [ -n "${BACKUP_SIGNING_KEY:-}" ]; then
+  signing_key="$work/signing-key"
+  ( umask 077 && printf '%s\n' "$BACKUP_SIGNING_KEY" >"$signing_key" )
+else
+  log "WARN BACKUP_SIGNING_KEY is not set: backups are not signed"
+fi
+
+# Upload the current backup to one tier. The dump goes up first, then its signed checksum list,
+# and its manifest last, so a manifest only ever exists next to a complete (signed) dump; the
+# restore drill starts from manifests.
+upload_backup() {
+  local tier="$1" stem="${name%.age}"
+  rclone copyto --s3-no-check-bucket "$enc" "r2:$BACKUP_BUCKET/$tier/$name" || return 1
+  if [ "$signed" = 1 ]; then
+    rclone copyto --s3-no-check-bucket "$sums" "r2:$BACKUP_BUCKET/$tier/$stem.sums" || return 1
+    rclone copyto --s3-no-check-bucket "$sums.sig" "r2:$BACKUP_BUCKET/$tier/$stem.sums.sig" || return 1
+  fi
+  rclone copyto --s3-no-check-bucket "$manifest_enc" "r2:$BACKUP_BUCKET/$tier/$manifest_name"
+}
 
 failed=()
 succeeded=0
@@ -158,35 +182,44 @@ for target in "${targets[@]}"; do
   rm -f "$raw" "$raw.manifest.tsv"
 
   manifest_name="${name%.age}.manifest.tsv.age"
-  # The dump goes up first and its manifest last, so a manifest only ever exists next to a
-  # complete dump; the restore drill starts from manifests.
-  if ! rclone copyto --s3-no-check-bucket "$enc" "r2:$BACKUP_BUCKET/daily/$name" \
-    || ! rclone copyto --s3-no-check-bucket "$manifest_enc" "r2:$BACKUP_BUCKET/daily/$manifest_name"; then
+  sums="$raw.sums"
+  signed=0
+  if [ -n "$signing_key" ] && write_backup_sums "$name" "$enc" "$manifest_name" "$manifest_enc" >"$sums" \
+    && sign_backup_sums "$signing_key" "$sums"; then
+    signed=1
+  fi
+  # A signing failure still uploads the (unsigned) backup, so the data is kept, and fails the
+  # target below so the heartbeat alerts.
+  if ! upload_backup daily; then
     log "FAIL $target: upload failed"
     failed+=("$target")
-    rm -f "$enc" "$manifest_enc"
+    rm -f "$enc" "$manifest_enc" "$sums" "$sums.sig"
     continue
   fi
   # Weekly and monthly copies live under their own prefixes so R2 lifecycle rules can expire each
   # tier on its own schedule (backup_tiers: Sunday and the 1st, or every run of a BACKUP_DAYS target).
   copy_ok=1
   for tier in $(backup_tiers "${!days_key:-}" "$day_of_week" "$day_of_month"); do
-    rclone copyto --s3-no-check-bucket "$enc" "r2:$BACKUP_BUCKET/$tier/$name" \
-      && rclone copyto --s3-no-check-bucket "$manifest_enc" "r2:$BACKUP_BUCKET/$tier/$manifest_name" \
-      || copy_ok=0
+    upload_backup "$tier" || copy_ok=0
   done
   if [ "$copy_ok" = 0 ]; then
     log "FAIL $target: weekly/monthly copy failed"
     failed+=("$target")
-    rm -f "$enc" "$manifest_enc"
+    rm -f "$enc" "$manifest_enc" "$sums" "$sums.sig"
+    continue
+  fi
+  if [ -n "$signing_key" ] && [ "$signed" != 1 ]; then
+    log "FAIL $target: signing failed (uploaded unsigned as daily/$name; check BACKUP_SIGNING_KEY)"
+    failed+=("$target")
+    rm -f "$enc" "$manifest_enc" "$sums" "$sums.sig"
     continue
   fi
 
   bytes="$(stat -c %s "$enc")"
   total_bytes=$((total_bytes + bytes))
   succeeded=$((succeeded + 1))
-  log "OK $target $bytes bytes, $tables tables -> daily/$name"
-  rm -f "$enc" "$manifest_enc"
+  log "OK $target $bytes bytes, $tables tables -> daily/$name$([ "$signed" = 1 ] && printf ' (signed)')"
+  rm -f "$enc" "$manifest_enc" "$sums" "$sums.sig"
 done
 
 ok=true

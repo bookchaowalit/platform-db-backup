@@ -2,6 +2,7 @@
 # pg_dump 18 can dump any older PostgreSQL server (Neon 16/17, Railway 16-18).
 FROM postgres:18-bookworm
 
+# openssh-client provides ssh-keygen, which signs and verifies the backups' checksum lists.
 # apt-get upgrade takes Debian security fixes newer than the base tag. gosu is only used by
 # docker-entrypoint.sh to start a postgres server, which this image never does (CMD runs the
 # scripts as the dbbackup user), and its Go runtime is what the Trivy image scan flags.
@@ -12,6 +13,7 @@ RUN apt-get update \
       curl \
       default-mysql-client \
       jq \
+      openssh-client \
       tzdata \
       unzip \
  && apt-get upgrade -y --no-install-recommends \

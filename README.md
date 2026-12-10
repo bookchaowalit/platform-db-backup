@@ -70,6 +70,7 @@ light ones (~0.12 GB each), about 1.1 GB a month instead of 2.4-3 GB.
 | `RCLONE_CONFIG_R2_ENDPOINT` | `https://<account-id>.r2.cloudflarestorage.com` |
 | `HEARTBEAT_URL` / `HEARTBEAT_TOKEN` | Monitor endpoint `…/heartbeat/db-backup` and its bearer token |
 | `BACKUP_TZ` | Optional, defaults to `Asia/Bangkok` |
+| `BACKUP_SIGNING_KEY` | OpenSSH **Ed25519 private** key (whole file content, no passphrase) that signs every backup (see "Backup signatures"). Held only by the backup services. Unset = backups are unsigned and the run logs a `WARN` |
 
 ## Deployments
 
@@ -105,17 +106,46 @@ and `AGE_IDENTITY`, the decryption key) and `/monitoring` (`HEARTBEAT_TOKEN`).
 - Logs never contain raw client errors (libpq and mysql can echo parts of a connection string);
   a failure is reported as a short category such as `permission denied` or `connection failed`.
 
+## Backup signatures
+
+age only keeps a dump secret: `AGE_RECIPIENT` is a public key, so anyone who can write to the bucket
+(an R2 token, the Cloudflare account) could encrypt a forged dump and manifest and put them there.
+So each backup also gets a signed checksum list next to it:
+
+- `<stem>.sums`: the object name (`<target>/<stamp>.<ext>.age`), its manifest's name and the SHA-256
+  of both encrypted files.
+- `<stem>.sums.sig`: an SSH signature (`ssh-keygen -Y sign`, namespace `platform-db-backup`) over it,
+  made with `BACKUP_SIGNING_KEY`.
+
+Upload order is dump, `.sums`, `.sums.sig`, manifest (still last). Weekly and monthly copies get
+the same files. If signing fails, the dump is still uploaded (unsigned) and the target fails, so
+the heartbeat alerts.
+
+`restore.sh` and `restore-drill.sh` check them when **`BACKUP_SIGNER_PUBKEY`** is set (the public
+key line, `ssh-ed25519 AAAA...`): the signature must be valid for that key, the list must name
+exactly this object, and the hashes must match, **before** anything is decrypted or parsed.
+Otherwise the restore stops (exit 3) and the drill fails that target. Without
+`BACKUP_SIGNER_PUBKEY` they still run, with a warning, so backups made before signing was turned
+on can be restored on purpose.
+
+What it protects against: someone who can write to the bucket but does not hold the signing key.
+It does not protect against someone who controls a backup service itself (that service holds the
+key). See `docs/runbook.md` "Backup signing key" for set-up and rotation.
+
 ## Restore
 
 ```bash
-# AGE_IDENTITY from Infisical /db-backup, written to a 0600 temp file
-AGE_IDENTITY_FILE=/tmp/age-key.txt BACKUP_BUCKET=db-backups \
+# AGE_IDENTITY from Infisical /db-backup, written to a 0600 temp file;
+# BACKUP_SIGNER_PUBKEY from Infisical /db-backup (public, see "Backup signatures")
+AGE_IDENTITY_FILE=/tmp/age-key.txt BACKUP_BUCKET=db-backups BACKUP_SIGNER_PUBKEY="ssh-ed25519 AAAA..." \
   scripts/restore.sh daily/habits/2026-10-18T0200.dump.age "$SCRATCH_DATABASE_URL"
 ```
 
 `restore.sh` renders the archive to SQL first (a damaged file fails before the target changes),
 then applies it in one transaction that stops on the first error. It works against PostgreSQL 16
-and newer.
+and newer. A MySQL dump is applied with the client's `--sandbox` and `--local-infile=0`, so
+client commands in a dump (`\! cmd`, `source`, `tee`, `LOAD DATA LOCAL`) cannot reach the restore
+host.
 
 Always restore into a scratch database (for example a Neon branch) first and check it. Restoring
 over production needs a written restore decision. See `docs/runbook.md`.

@@ -532,3 +532,106 @@ zero_manifest_counts() {
     ($1 in skip) { $2 = 0 }
     { print }' "$manifest" >"$manifest.tmp" && mv "$manifest.tmp" "$manifest"
 }
+
+# Apply a gzipped mysqldump to the database in MYSQL_URL_* (see parse_mysql_url). The dump is
+# untrusted input (anyone with the public AGE_RECIPIENT can encrypt one), so --sandbox makes the
+# client refuse its own commands that reach this host (`\! cmd` / `system`, `source`, `tee`,
+# `pager`), and --local-infile=0 refuses LOAD DATA LOCAL INFILE. Needs a MariaDB client with
+# --sandbox (10.11.8 or newer; Debian bookworm ships it).
+#   mysql_apply_dump <dump.sql.gz>
+mysql_apply_dump() {
+  gunzip -c "$1" | MYSQL_PWD="$MYSQL_URL_PASSWORD" mysql --sandbox --local-infile=0 \
+    --host="$MYSQL_URL_HOST" --port="$MYSQL_URL_PORT" --user="$MYSQL_URL_USER" "$MYSQL_URL_DATABASE"
+}
+
+# Backup signatures. age gives secrecy only: anyone with the public AGE_RECIPIENT can encrypt a
+# forged dump and a matching manifest and put them in the bucket. So each backup also gets a
+# checksum list, "<stem>.sums" (its object names and the SHA-256 of the encrypted dump and
+# manifest), signed with an Ed25519 SSH key that only the backup job holds (BACKUP_SIGNING_KEY):
+# "<stem>.sums.sig". With BACKUP_SIGNER_PUBKEY set, both restore paths verify it before they
+# decrypt or parse anything, and refuse a backup whose signature is missing or wrong. A holder of
+# the R2 token alone cannot forge it.
+BACKUP_SUMS_FORMAT="platform-db-backup-sums-v1"
+BACKUP_SIG_NAMESPACE="platform-db-backup"
+BACKUP_SIG_PRINCIPAL="db-backup"
+
+sha256_of() {
+  [ -f "$1" ] || return 1
+  sha256sum <"$1" | cut -d' ' -f1
+}
+
+# Write the checksum list of one backup to stdout. Names are relative to the tier prefix
+# (<target>/<stamp>.<ext>.age), so the weekly and monthly copies share the list.
+#   write_backup_sums <name> <encrypted-dump> <manifest-name> <encrypted-manifest>
+write_backup_sums() {
+  local dump_sum manifest_sum
+  dump_sum="$(sha256_of "$2")" || return 1
+  manifest_sum="$(sha256_of "$4")" || return 1
+  printf 'format\t%s\nobject\t%s\nsha256\t%s\nmanifest\t%s\nmanifest_sha256\t%s\n' \
+    "$BACKUP_SUMS_FORMAT" "$1" "$dump_sum" "$3" "$manifest_sum"
+}
+
+# Sign a checksum list with an OpenSSH private key file (mode 0600, no passphrase); writes
+# <sums>.sig.
+#   sign_backup_sums <key-file> <sums>
+sign_backup_sums() {
+  rm -f "$2.sig"
+  ssh-keygen -q -Y sign -f "$1" -n "$BACKUP_SIG_NAMESPACE" "$2" >/dev/null 2>&1 && [ -s "$2.sig" ]
+}
+
+# One field of a checksum list; fails unless the key appears exactly once.
+sums_field() {
+  awk -F'\t' -v k="$2" '$1 == k { n++; v = $2 } END { if (n != 1) exit 1; print v }' "$1"
+}
+
+# Exit 0 only if <sig> is a valid signature over <sums> by <signer-pubkey> (one line,
+# "ssh-ed25519 AAAA... [comment]"), the list names exactly <name> and its manifest, and the SHA-256
+# of <dump> (and of <manifest>, when given) match it.
+#   verify_backup_sums <signer-pubkey> <sums> <sig> <name> <dump> [<manifest>]
+verify_backup_sums() {
+  local pubkey="$1" sums="$2" sig="$3" name="$4" dump="$5" manifest="${6:-}" allowed rc
+  local want_sum got_sum
+  local -a key_parts
+  read -r -a key_parts <<<"$pubkey"
+  if [ "${#key_parts[@]}" -lt 2 ] || [ "${key_parts[0]}" != ssh-ed25519 ] || [[ ! "${key_parts[1]}" =~ ^[A-Za-z0-9+/]+=*$ ]]; then
+    echo "BACKUP_SIGNER_PUBKEY is not an ssh-ed25519 public key" >&2
+    return 1
+  fi
+  if [ ! -s "$sums" ] || [ ! -s "$sig" ]; then return 1; fi
+  allowed="$(mktemp)" || return 1
+  printf '%s namespaces="%s" %s %s\n' "$BACKUP_SIG_PRINCIPAL" "$BACKUP_SIG_NAMESPACE" "${key_parts[0]}" "${key_parts[1]}" >"$allowed"
+  ssh-keygen -q -Y verify -f "$allowed" -I "$BACKUP_SIG_PRINCIPAL" -n "$BACKUP_SIG_NAMESPACE" \
+    -s "$sig" <"$sums" >/dev/null 2>&1
+  rc=$?
+  rm -f "$allowed"
+  [ "$rc" -eq 0 ] || return 1
+  # Exactly the five known lines, so nothing else can ride along in a signed list.
+  [ "$(wc -l <"$sums")" -eq 5 ] || return 1
+  [ "$(sums_field "$sums" format)" = "$BACKUP_SUMS_FORMAT" ] || return 1
+  [ "$(sums_field "$sums" object)" = "$name" ] || return 1
+  [ "$(sums_field "$sums" manifest)" = "${name%.age}.manifest.tsv.age" ] || return 1
+  want_sum="$(sums_field "$sums" sha256)" || return 1
+  got_sum="$(sha256_of "$dump")" || return 1
+  if [[ ! "$want_sum" =~ ^[0-9a-f]{64}$ ]] || [ "$got_sum" != "$want_sum" ]; then return 1; fi
+  if [ -n "$manifest" ]; then
+    want_sum="$(sums_field "$sums" manifest_sha256)" || return 1
+    got_sum="$(sha256_of "$manifest")" || return 1
+    if [[ ! "$want_sum" =~ ^[0-9a-f]{64}$ ]] || [ "$got_sum" != "$want_sum" ]; then return 1; fi
+  fi
+}
+
+# Download the signed checksum list of a backup already downloaded to <dump> (and <manifest>)
+# and verify it (verify_backup_sums). <object> is the bucket path <tier>/<target>/<file>.age.
+#   verify_backup_object <signer-pubkey> <object> <work-dir> <dump> [<manifest>]
+verify_backup_object() {
+  local pubkey="$1" object="$2" dir="$3" dump="$4" manifest="${5:-}" stem
+  if [[ ! "$object" =~ ^[a-z]+/[^/]+/[^/]+\.age$ ]]; then
+    echo "object path must be <tier>/<target>/<file>.age" >&2
+    return 1
+  fi
+  stem="${object%.age}"
+  rm -f "$dir/backup.sums" "$dir/backup.sums.sig"
+  rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/$stem.sums" "$dir/backup.sums" \
+    && rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/$stem.sums.sig" "$dir/backup.sums.sig" \
+    && verify_backup_sums "$pubkey" "$dir/backup.sums" "$dir/backup.sums.sig" "${object#*/}" "$dump" "$manifest"
+}

@@ -17,6 +17,8 @@
 #   AGE_IDENTITY           age private key (content). Give this only to the drill service, and
 #                          remove the service after the drill
 #   BACKUP_BUCKET, RCLONE_CONFIG_R2_*, HEARTBEAT_URL, HEARTBEAT_TOKEN as for backup.sh
+#   BACKUP_SIGNER_PUBKEY   (recommended) the backup job's signing public key; when set, a backup
+#                          without a valid signed checksum list fails before it is decrypted
 set -uo pipefail
 
 # shellcheck source=scripts/lib.sh
@@ -75,6 +77,7 @@ drop_owned() {
 trap 'drop_owned; rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 ( umask 077 && printf '%s\n' "$AGE_IDENTITY" >"$work/identity" )
+[ -n "${BACKUP_SIGNER_PUBKEY:-}" ] || log "WARN BACKUP_SIGNER_PUBKEY is not set: backup signatures are not checked"
 
 manifest_epoch() {
   local name="$1" pattern
@@ -154,8 +157,21 @@ for target in "${targets[@]}"; do
   fi
   latest="${manifest%.manifest.tsv.age}.age"
   if ! rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/$tier/$target/$latest" "$work/backup.age" 2>/dev/null \
-    || ! rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/$tier/$target/$manifest" "$work/manifest.age" 2>/dev/null \
-    || ! age --decrypt --identity "$work/identity" --output "$work/backup" "$work/backup.age" \
+    || ! rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/$tier/$target/$manifest" "$work/manifest.age" 2>/dev/null; then
+    log "FAIL $target: could not download $latest and its manifest"
+    failed+=("$target")
+    clear_artifacts
+    continue
+  fi
+  # Checked before anything is decrypted or parsed: a bucket writer can forge age files.
+  if [ -n "${BACKUP_SIGNER_PUBKEY:-}" ] && ! verify_backup_object "$BACKUP_SIGNER_PUBKEY" \
+    "$tier/$target/$latest" "$work" "$work/backup.age" "$work/manifest.age" >/dev/null 2>&1; then
+    log "FAIL $target: $latest has no valid signature from the backup job"
+    failed+=("$target")
+    clear_artifacts
+    continue
+  fi
+  if ! age --decrypt --identity "$work/identity" --output "$work/backup" "$work/backup.age" \
     || ! age --decrypt --identity "$work/identity" --output "$work/expected.tsv" "$work/manifest.age" \
     || ! valid_manifest "$work/expected.tsv"; then
     log "FAIL $target: could not download, decrypt or read $latest and its manifest"
@@ -196,8 +212,12 @@ for target in "${targets[@]}"; do
       fi
       if mysql_admin --execute="CREATE DATABASE \`$scratch_db\`"; then
         owned_mysql+=("$scratch_db")
+        # Client sandbox (mysql_apply_dump): dump content cannot run commands or read files here.
         gzip -t "$work/backup" \
-          && gunzip -c "$work/backup" | mysql_admin "$scratch_db" \
+          && (
+            parse_mysql_url "$DRILL_MYSQL_ADMIN_URL" && MYSQL_URL_DATABASE="$scratch_db" \
+              mysql_apply_dump "$work/backup"
+          ) 2>>"$work/admin.err" \
           && (
             parse_mysql_url "$DRILL_MYSQL_ADMIN_URL" && MYSQL_URL_DATABASE="$scratch_db" \
               MYSQL_COUNTS_OUT="$work/actual.tsv" mysql_table_counts
