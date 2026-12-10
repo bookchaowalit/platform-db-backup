@@ -239,11 +239,20 @@ stop_coproc() {
 # whose auth tables a read-only role cannot dump under row-level security).
 #   pg_dump_with_manifest <url> <dump-file> <manifest-file> <stderr-file> [schema]
 pg_dump_with_manifest() {
-  local url="$1" out="$2" manifest="$3" err="$4" schema="${5:-}" snapshot="" line="" status=0
-  local -a only=()
+  local url="$1" out="$2" manifest="$3" err="$4" schema="${5:-}" skip="${6:-}" snapshot="" line="" status=0
+  local -a only=() skip_tables=()
+  local t
   if [ -n "$schema" ]; then
     valid_schema_name "$schema" || return 64
     only=(--schema="$schema")
+  fi
+  # Light dump: leave these tables' rows out (their definitions stay in the dump).
+  if [ -n "${skip//[ ,]/}" ]; then
+    skip_data_tables "$skip" >/dev/null || return 64
+    mapfile -t skip_tables < <(skip_data_tables "$skip")
+    for t in "${skip_tables[@]}"; do
+      only+=(--exclude-table-data="$t")
+    done
   fi
   local to_psql="" from_psql="" psql_pid=""
   # exec: the coprocess PID is psql itself, so killing it never leaves a client behind.
@@ -299,6 +308,11 @@ pg_dump_with_manifest() {
     kill "$psql_pid" 2>/dev/null   # timeout or error: never wait on a client that may be blocked
   fi
   stop_coproc "$psql_pid"
+  if [ "$status" = 0 ] && [ "${#skip_tables[@]}" -gt 0 ] \
+    && ! zero_manifest_counts "$manifest" "${skip_tables[@]}"; then
+    echo "BACKUP_SKIP_DATA names a table that does not exist" >>"$err"
+    return 65
+  fi
   [ "$status" = 0 ] \
     && pg_restore --file=/dev/null "$out" 2>>"$err" \
     && valid_manifest "$manifest"
@@ -456,4 +470,48 @@ backup_tiers() {
     [ "$dom" = "01" ] && echo monthly
   fi
   return 0
+}
+
+# Light dumps (BACKUP_SKIP_DATA_<NAME>): the tables whose rows most runs leave out, so a database
+# with a large append-only table (the knowledge store's store_versions) does not send it over a
+# metered network every time. Its schema is still dumped; only the run that is copied to monthly/
+# (backup_is_full) dumps every row.
+#
+# The listed tables, one per line. Each must be a plain lower-case "schema.table" name (spaces or
+# commas between them); exit 2 on anything else, so a typo fails the target instead of silently
+# dumping (or leaving out) the wrong table.
+#   skip_data_tables <list>
+skip_data_tables() {
+  local list="${1//,/ }" t
+  for t in $list; do
+    [[ "$t" =~ ^[a-z_][a-z0-9_]{0,62}\.[a-z_][a-z0-9_]{0,62}$ ]] || return 2
+  done
+  for t in $list; do
+    printf '%s\n' "$t"
+  done
+  return 0
+}
+
+# Whether today's dump of a target is full: the one copied to monthly/ (see backup_tiers).
+#   backup_is_full <days> <iso-weekday> <day-of-month>
+backup_is_full() {
+  [[ $'\n'"$(backup_tiers "$@")"$'\n' == *$'\n'monthly$'\n'* ]]
+}
+
+# A light dump holds no rows of the left-out tables, so its manifest says 0 for them and the
+# restore drill expects them empty. Exit 3 if a listed table is not in the manifest (a name that
+# matches no table: pg_dump --exclude-table-data would ignore it without a word).
+#   zero_manifest_counts <manifest> <schema.table>...
+zero_manifest_counts() {
+  local manifest="$1" t
+  shift
+  for t in "$@"; do
+    # No pipe into grep -q: under pipefail with SIGPIPE ignored (backup.sh) an early exit of
+    # grep would fail the writer and so the match.
+    awk -F'\t' -v t="$t" '$1 == t { found = 1 } END { exit !found }' "$manifest" || return 3
+  done
+  awk -F'\t' -v OFS='\t' -v list="$*" '
+    BEGIN { n = split(list, names, " "); for (i = 1; i <= n; i++) skip[names[i]] = 1 }
+    ($1 in skip) { $2 = 0 }
+    { print }' "$manifest" >"$manifest.tmp" && mv "$manifest.tmp" "$manifest"
 }

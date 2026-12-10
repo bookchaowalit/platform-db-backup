@@ -187,6 +187,32 @@ platform-security and empire restored from the mirror copy and matched their man
 
 First run 2026-11-18 15:07 UTC: 44 targets, 1,640 objects, 856 MB, check passed.
 
+## Restore a light dump (`BACKUP_SKIP_DATA_<NAME>`, since 2026-12)
+
+A `<stamp>.light.dump.age` holds every table's definition and the rows of every table except the
+ones in `BACKUP_SKIP_DATA_<NAME>`; those come back empty. `restore.sh` restores it like any other
+dump. The full dump of the month is in `monthly/<target>/` (no `.light` in the name).
+
+For `knowledge` (left out: `public.store_versions`, the history of every document):
+
+- **Current documents (the usual case):** restore the newest daily light dump, then give every
+  current document its version row back, before the knowledge API writes to the database. The
+  store numbers a new version from `max(version)` in `store_versions`, so without this the next
+  write of each document would be version 1 again:
+
+  ```sql
+  INSERT INTO store_versions (space, path, version, sha256, size, media_type, visibility, content, deleted, created_at)
+  SELECT space, path, version, sha256, size, media_type, visibility, content, false, updated_at
+  FROM store_documents;
+  ```
+
+- **History as well:** restore the newest full dump from `monthly/knowledge/` into a scratch
+  database and copy its `store_versions` rows with a lower version than the row inserted above
+  (same `space`, `path`) into the restored database. Changes between that full dump and the light
+  one keep only their newest version; delete markers of that period are lost.
+- The knowledge store's documents are also pulled to WSL and the Mac every day
+  (`~/.cache/solo-empire/{knowledge-base,architecture-docs}`), a further copy of the current text.
+
 ## Rotating credentials
 
 - **R2 key:** create a new bucket-scoped token (Object Read & Write on `db-backups` only), update

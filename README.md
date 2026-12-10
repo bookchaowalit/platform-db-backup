@@ -33,6 +33,26 @@ copy is then up to 7 days old, so give the mirror the matching limit (`fresh-hou
 runbook) and keep another daily copy of the data where one exists (the knowledge store's documents
 are pulled to WSL and the Mac every day by `knowledge_snapshot.py`).
 
+### Light dumps
+
+Sundays only was not enough for `knowledge` either: one full dump sends about 0.6 GB (292 MB of
+document content in December 2026, sent as hex text), so four or five a month plus the store's own
+traffic come to 3-4 GB of the 5 GB, and `store_versions` only grows. With
+`BACKUP_SKIP_DATA_<NAME>=public.store_versions` the rows of that table are left out of every dump
+except the one copied to `monthly/` (the first run of the month: days 1-7 for a `BACKUP_DAYS`
+target, the 1st for a nightly one). The table's definition stays in every dump.
+
+- A light dump is named `<stamp>.light.dump.age`, and its manifest counts the left-out tables as 0,
+  so the restore drill still checks every other table exactly.
+- The restore drill drills a target's newest full dump in `monthly/` instead when its newest daily
+  dump is light (the light one until a full one exists).
+- A name that is not a plain `schema.table`, or that matches no table, fails the target (a run with
+  a name that matches no table has already sent the full dump once).
+- Restoring a light `knowledge` dump needs one extra step, see the runbook ("Restore a light dump").
+
+For `knowledge` (`BACKUP_DAYS_KNOWLEDGE=7`): one full dump a month (~0.6 GB) and three or four
+light ones (~0.12 GB each), about 1.1 GB a month instead of 2.4-3 GB.
+
 ## Configuration (Railway service variables)
 
 | Variable | Meaning |
@@ -41,6 +61,7 @@ are pulled to WSL and the Mac every day by `knowledge_snapshot.py`).
 | `BACKUP_URL_<NAME>` | Connection URL for each target (`postgres://…` or `mysql://…`). `NAME` is the target upper-cased, with `-` replaced by `_` |
 | `BACKUP_SCHEMA_<NAME>` | Optional, PostgreSQL only: dump and count one schema (e.g. `x_intel` on the Supabase `x-intel` project, where a read-only role cannot dump the RLS-protected `auth` tables) |
 | `BACKUP_DAYS_<NAME>` | Optional: the ISO weekdays this target is dumped on (`1` = Monday … `7` = Sunday, spaces or commas), e.g. `7` for Sundays only. Unset or empty = every night. A value outside 1-7 fails the target. See "Weekly targets" below |
+| `BACKUP_SKIP_DATA_<NAME>` | Optional, PostgreSQL only: `schema.table` names (spaces or commas) whose rows are left out of every dump but the monthly one, e.g. `public.store_versions`. See "Light dumps" below |
 | `AGE_RECIPIENT` | age **public** key. The private key is kept offline by the owner and never stored on Railway |
 | `BACKUP_BUCKET` | R2 bucket (`db-backups`) |
 | `RCLONE_CONFIG_R2_TYPE` | `s3` |
