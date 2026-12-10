@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Restore drill: for each target, take its newest daily backup that has a manifest, restore it
+# Restore drill: for each target, take its newest daily backup that has a manifest (when that is a
+# light dump, its newest full one in monthly/ instead), restore it
 # into a fresh scratch database, count the rows of every table and compare with the manifest
 # written at backup time (same snapshot as the dump). Scratch databases are created with a unique
 # name per run and always dropped, also on failure or interruption. Reports to the monitor as the
@@ -81,9 +82,20 @@ for target in "${targets[@]}"; do
     failed+=("$target")
     continue
   fi
+  # A light dump (BACKUP_SKIP_DATA) leaves some tables' rows out; drill the newest full dump of
+  # that target instead (in monthly/), which holds every row. Until one exists, drill the light one.
+  tier=daily
+  if [[ "$manifest" == *.light.* ]]; then
+    full="$(rclone lsf --files-only "r2:$BACKUP_BUCKET/monthly/$target/" 2>/dev/null \
+      | grep '\.manifest\.tsv\.age$' | grep -vF '.light.' | sort | tail -n 1)"
+    if [ -n "$full" ]; then
+      tier=monthly
+      manifest="$full"
+    fi
+  fi
   latest="${manifest%.manifest.tsv.age}.age"
-  if ! rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/daily/$target/$latest" "$work/backup.age" 2>/dev/null \
-    || ! rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/daily/$target/$manifest" "$work/manifest.age" 2>/dev/null \
+  if ! rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/$tier/$target/$latest" "$work/backup.age" 2>/dev/null \
+    || ! rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/$tier/$target/$manifest" "$work/manifest.age" 2>/dev/null \
     || ! age --decrypt --identity "$work/identity" --output "$work/backup" "$work/backup.age" \
     || ! age --decrypt --identity "$work/identity" --output "$work/expected.tsv" "$work/manifest.age" \
     || ! valid_manifest "$work/expected.tsv"; then
@@ -144,7 +156,7 @@ for target in "${targets[@]}"; do
     tables="$(wc -l <"$work/expected.tsv")"
     rows="$(awk -F'\t' '{s += $2} END {print s + 0}' "$work/expected.tsv")"
     if diff -q "$work/expected.tsv" "$work/actual.tsv" >/dev/null; then
-      log "OK $target $latest: $tables tables, $rows rows match the manifest (${seconds}s)"
+      log "OK $target $tier/$latest: $tables tables, $rows rows match the manifest (${seconds}s)"
       results+=("$target:$tables:$rows:${seconds}")
     else
       log "FAIL $target $latest: restored row counts differ from the manifest (${seconds}s):"

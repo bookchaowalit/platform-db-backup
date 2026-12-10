@@ -15,6 +15,10 @@
 #   BACKUP_DAYS_<NAME>        ISO weekdays this target is dumped on (1 = Monday ... 7 = Sunday,
 #                             e.g. "7"); unset or empty = every night. Use it for large databases
 #                             on a plan with a monthly transfer quota (Neon free: 5 GB out per project)
+#   BACKUP_SKIP_DATA_<NAME>   PostgreSQL only: "schema.table" names (spaces or commas) whose rows are
+#                             left out of every dump but the one copied to monthly/ (a "light" dump,
+#                             named <stamp>.light.dump.age; its manifest counts those tables as 0).
+#                             For a large append-only history table on a metered network
 #   HEARTBEAT_URL, HEARTBEAT_TOKEN   uptime monitor heartbeat endpoint
 #   BACKUP_TZ                 timezone used for file names and the weekly/monthly copies
 #                             (default Asia/Bangkok)
@@ -57,9 +61,9 @@ total_bytes=0
 # Each dumper writes the dump and its manifest (exact row count per table, consistent with the
 # dump) and sends client errors to the given file, never to the log.
 dump_postgres() {
-  local url="$1" out="$2" err="$3" schema="${4:-}"
+  local url="$1" out="$2" err="$3" schema="${4:-}" skip="${5:-}"
   # Also validates the archive by reading every data block (pg_restore --file=/dev/null).
-  pg_dump_with_manifest "$url" "$out" "$out.manifest.tsv" "$err" "$schema"
+  pg_dump_with_manifest "$url" "$out" "$out.manifest.tsv" "$err" "$schema" "$skip"
 }
 
 dump_mysql() {
@@ -111,14 +115,28 @@ for target in "${targets[@]}"; do
       ;;
   esac
 
+  # Light dump: leave out the rows of BACKUP_SKIP_DATA tables, except in the run copied to monthly/.
+  skip_key="BACKUP_SKIP_DATA_$(printf '%s' "$target" | tr '[:lower:]-' '[:upper:]_')"
+  skip=""
+  if [ -n "${!skip_key:-}" ]; then
+    if [ "$dumper" != dump_postgres ] || ! skip="$(skip_data_tables "${!skip_key}" | tr '\n' ' ')"; then
+      log "FAIL $target: $skip_key must list schema.table names of a PostgreSQL target"
+      failed+=("$target")
+      continue
+    fi
+    backup_is_full "${!days_key:-}" "$day_of_week" "$day_of_month" && skip=""
+  fi
+  kind=""
+  [ -n "$skip" ] && kind="light."
+
   raw="$work/$target.$ext"
   enc="$raw.age"
-  name="$target/$stamp.$ext.age"
-  log "START $target"
+  name="$target/$stamp.$kind$ext.age"
+  log "START $target${skip:+ (light: rows of ${skip% } left out)}"
 
   schema_key="BACKUP_SCHEMA_$(printf '%s' "$target" | tr '[:lower:]-' '[:upper:]_')"
   : >"$work/$target.err"
-  "$dumper" "$url" "$raw" "$work/$target.err" "${!schema_key:-}"
+  "$dumper" "$url" "$raw" "$work/$target.err" "${!schema_key:-}" "$skip"
   status=$?
   if [ "$status" -ne 0 ]; then
     # Never log the raw client error: libpq and mysql can echo parts of the connection string.
