@@ -15,7 +15,7 @@ class RestoreDrillTargetsTests(unittest.TestCase):
     def run_drill(
         self, listing="present/\n", expected="", explicit="", listing_status="0",
         manifest="2026-12-02T030000-1234.dump.manifest.tsv.age", manifest_listing_status="0",
-        max_age_hours="36", backup_tz="Asia/Bangkok", drill_tz="",
+        max_age_hours="36", backup_tz="Asia/Bangkok", drill_tz="", extra_env=None,
     ):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -77,6 +77,7 @@ exit 1''',
                     "BACKUP_TZ": backup_tz,
                     "AGE_IDENTITY": "fixture-only-placeholder",
                     "HEARTBEAT_URL": "https://fixture.invalid/heartbeat",
+                    **(extra_env or {}),
                 },
                 capture_output=True,
                 text=True,
@@ -141,6 +142,27 @@ exit 1''',
         self.assertEqual(heartbeat["stale"], [{"target": "present", "backup_age_seconds": 40 * 3600}])
         self.assertEqual(heartbeat["backup_age_limit_seconds"], 36 * 3600)
         self.assertIn("rows match the manifest", result.stdout)
+
+    def test_weekly_target_uses_its_own_age_limit(self):
+        # backup.sh dumps a BACKUP_DAYS_<NAME>=7 target on Sundays only: six days old is current.
+        weekly = "2026-11-26T100000-abcd.dump.manifest.tsv.age"
+        result, heartbeat, _ = self.run_drill(
+            manifest=weekly, extra_env={"DRILL_MAX_BACKUP_AGE_HOURS_PRESENT": "192"},
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(heartbeat["stale"], [])
+        self.assertEqual(heartbeat["passed"][0]["backup_age_seconds"], 6 * 24 * 3600)
+        self.assertEqual(heartbeat["backup_age_limit_seconds"], 36 * 3600)
+        result, heartbeat, _ = self.run_drill(manifest=weekly)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(heartbeat["stale"], [{"target": "present", "backup_age_seconds": 6 * 24 * 3600}])
+
+    def test_invalid_per_target_age_limit_fails_only_that_target(self):
+        result, heartbeat, _ = self.run_drill(extra_env={"DRILL_MAX_BACKUP_AGE_HOURS_PRESENT": "weekly"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(heartbeat["failed"], ["present"])
+        self.assertIn("DRILL_MAX_BACKUP_AGE_HOURS_PRESENT must be", result.stdout)
+        self.assertNotIn("rows match the manifest", result.stdout)
 
     def test_legacy_minute_stamp_is_accepted_at_the_limit(self):
         result, heartbeat, _ = self.run_drill(

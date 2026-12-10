@@ -55,7 +55,9 @@ when recording fleet coverage. A discovery-only run reports the targets found in
 The drill measures age from the backup run's timestamp in the object name, using
 `DRILL_BACKUP_TZ` (defaults to `BACKUP_TZ`, then `Asia/Bangkok`). Set it to the IANA timezone
 used by the selected backup jobs. The default age limit is 36 hours to match the daily mirror.
-Set `DRILL_MAX_BACKUP_AGE_HOURS` to override it. The drill verifies stale copies in scratch
+Set `DRILL_MAX_BACKUP_AGE_HOURS` to override it. A target that `backup.sh` dumps only on some weekdays
+(`BACKUP_DAYS_<NAME>`) needs its own limit, for example `DRILL_MAX_BACKUP_AGE_HOURS_KNOWLEDGE=192`
+for a Sunday-only target (`NAME` as for `BACKUP_URL_<NAME>`). The drill verifies stale copies in scratch
 storage and reports those targets as failures even when the row counts match. A listing error
 or a missing, invalid or future timestamp fails that target.
 

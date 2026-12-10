@@ -11,6 +11,8 @@
 #   DRILL_PG_ADMIN_URL     postgres://… of a scratch PostgreSQL server (user may CREATE DATABASE)
 #   DRILL_MYSQL_ADMIN_URL  mysql://… of a scratch MySQL server (user may CREATE DATABASE)
 #   DRILL_MAX_BACKUP_AGE_HOURS  freshness limit for the daily backup run timestamp (default 36)
+#   DRILL_MAX_BACKUP_AGE_HOURS_<NAME>  per-target limit, e.g. 192 for a target that backup.sh dumps
+#                          only on some weekdays (BACKUP_DAYS_<NAME>); NAME as for BACKUP_URL_<NAME>
 #   DRILL_BACKUP_TZ        writer's IANA timezone (defaults to BACKUP_TZ, then Asia/Bangkok)
 #   AGE_IDENTITY           age private key (content). Give this only to the drill service, and
 #                          remove the service after the drill
@@ -125,7 +127,18 @@ for target in "${targets[@]}"; do
     failed+=("$target")
     continue
   fi
-  if [ "$backup_age_seconds" -gt "$age_limit_seconds" ]; then
+  # A BACKUP_DAYS target is not dumped every night, so it may carry its own limit.
+  target_limit_seconds=$age_limit_seconds
+  limit_key="DRILL_MAX_BACKUP_AGE_HOURS_$(printf '%s' "$target" | tr '[:lower:]-' '[:upper:]_')"
+  if [[ "$limit_key" =~ ^[A-Z0-9_]+$ ]] && [ -n "${!limit_key:-}" ]; then
+    if [[ ! "${!limit_key}" =~ ^[0-9]{1,9}$ ]] || (( 10#${!limit_key} < 1 )); then
+      log "FAIL $target: $limit_key must be a positive whole number of hours"
+      failed+=("$target")
+      continue
+    fi
+    target_limit_seconds=$((10#${!limit_key} * 3600))
+  fi
+  if [ "$backup_age_seconds" -gt "$target_limit_seconds" ]; then
     stale+=("$target:$backup_age_seconds")
   fi
   # A light dump (BACKUP_SKIP_DATA) leaves some tables' rows out; drill the newest full dump of
@@ -205,8 +218,8 @@ for target in "${targets[@]}"; do
     tables="$(wc -l <"$work/expected.tsv")"
     rows="$(awk -F'\t' '{s += $2} END {print s + 0}' "$work/expected.tsv")"
     if diff -q "$work/expected.tsv" "$work/actual.tsv" >/dev/null; then
-      if [ "$backup_age_seconds" -gt "$age_limit_seconds" ]; then
-        log "FAIL $target $tier/$latest: backup age ${backup_age_seconds}s exceeds ${age_limit_seconds}s. $tables tables, $rows rows match the manifest (${seconds}s)"
+      if [ "$backup_age_seconds" -gt "$target_limit_seconds" ]; then
+        log "FAIL $target $tier/$latest: backup age ${backup_age_seconds}s exceeds ${target_limit_seconds}s. $tables tables, $rows rows match the manifest (${seconds}s)"
         failed+=("$target")
       else
         log "OK $target $tier/$latest: $tables tables, $rows rows match the manifest (${seconds}s, age ${backup_age_seconds}s)"

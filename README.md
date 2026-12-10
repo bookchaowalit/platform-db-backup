@@ -30,7 +30,7 @@ stopped the knowledge store until the reset. Such a target runs on Sundays only 
 of such a target is also copied to `weekly/`, and every one made on days 1-7 to `monthly/`, so it
 still has a weekly and a monthly copy when it never runs on the 1st. Its daily
 copy is then up to 7 days old, so give the mirror the matching limit (`fresh-hours`, see the
-runbook) and keep another daily copy of the data where one exists (the knowledge store's documents
+runbook), give the restore drill `DRILL_MAX_BACKUP_AGE_HOURS_<NAME>`, and keep another daily copy of the data where one exists (the knowledge store's documents
 are pulled to WSL and the Mac every day by `knowledge_snapshot.py`).
 
 ### Light dumps
