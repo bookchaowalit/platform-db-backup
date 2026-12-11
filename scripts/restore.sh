@@ -5,6 +5,9 @@
 # Usage: restore.sh <object-path-in-bucket> <target-database-url>
 #   e.g. restore.sh daily/habits/2026-10-18T0200.dump.age "$SCRATCH_DATABASE_URL"
 # Environment: AGE_IDENTITY_FILE (path to the age private key), BACKUP_BUCKET, RCLONE_CONFIG_R2_*
+#   BACKUP_SIGNER_PUBKEY (recommended): the backup job's signing public key ("ssh-ed25519 AAAA...").
+#   When set, a backup whose signed checksum list is missing, invalid or for another object is
+#   refused before it is decrypted.
 set -euo pipefail
 
 # shellcheck source=scripts/lib.sh
@@ -23,6 +26,16 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 rclone copyto --s3-no-check-bucket "r2:$BACKUP_BUCKET/$object" "$work/backup.age"
+# age gives secrecy only: anyone with the public recipient key could have written this object.
+if [ -n "${BACKUP_SIGNER_PUBKEY:-}" ]; then
+  if ! verify_backup_object "$BACKUP_SIGNER_PUBKEY" "$object" "$work" "$work/backup.age"; then
+    echo "FATAL $object: signature check failed (missing, invalid or for another object); nothing was restored" >&2
+    exit 3
+  fi
+  echo "signature OK: $object was signed by the backup job"
+else
+  echo "WARNING BACKUP_SIGNER_PUBKEY is not set: the origin of $object is not checked" >&2
+fi
 age --decrypt --identity "$AGE_IDENTITY_FILE" --output "$work/backup" "$work/backup.age"
 
 case "$object" in
@@ -42,9 +55,8 @@ case "$object" in
   *.sql.gz.age)
     gzip -t "$work/backup"
     parse_mysql_url "$target_url" || { echo "invalid mysql:// URL" >&2; exit 2; }
-    gunzip -c "$work/backup" \
-      | MYSQL_PWD="$MYSQL_URL_PASSWORD" mysql --host="$MYSQL_URL_HOST" --port="$MYSQL_URL_PORT" \
-        --user="$MYSQL_URL_USER" "$MYSQL_URL_DATABASE"
+    # Client sandbox: dump content cannot run commands or read files on this host.
+    mysql_apply_dump "$work/backup"
     ;;
   *)
     echo "unknown backup type: $object" >&2

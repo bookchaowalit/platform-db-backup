@@ -73,7 +73,7 @@ for t in $targets; do
 done
 for t in "${stale[@]+"${stale[@]}"}"; do problems+=("stale:$t"); done
 
-# Prune only what this job writes (*.age under daily/weekly/monthly), and never after a failed
+# Prune only what this job writes (*.age, *.sums, *.sums.sig under daily/weekly/monthly), and never after a failed
 # copy or a failed bucket listing: a broken run must not shrink the mirror.
 # Also never prune a file R2 still holds: it would only be copied back the next night.
 if [[ " ${problems[*]+"${problems[*]}"} " != *" copy "* && " ${problems[*]+"${problems[*]}"} " != *" list "* ]] \
@@ -83,7 +83,7 @@ if [[ " ${problems[*]+"${problems[*]}"} " != *" copy "* && " ${problems[*]+"${pr
     while IFS= read -r old; do
       rel="${old#"$DEST"/}"
       grep -qxF -- "$rel" <<<"$remote" || rm -f -- "$old"
-    done < <(find "$DEST/$tier" -type f -name '*.age' -mtime +"$KEEP_DAYS")
+    done < <(find "$DEST/$tier" -type f \( -name '*.age' -o -name '*.sums' -o -name '*.sums.sig' \) -mtime +"$KEEP_DAYS")
   done
 fi
 files=$(find "$DEST" -type f | wc -l)
