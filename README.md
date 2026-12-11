@@ -57,7 +57,7 @@ light ones (~0.12 GB each), about 1.1 GB a month instead of 2.4-3 GB.
 
 | Variable | Meaning |
 |---|---|
-| `BACKUP_TARGETS` | Space-separated target names, e.g. `habits tax ev3 tma` |
+| `BACKUP_TARGETS` | Space-separated target names, e.g. `habits tax knowledge` |
 | `BACKUP_URL_<NAME>` | Connection URL for each target (`postgres://…` or `mysql://…`). `NAME` is the target upper-cased, with `-` replaced by `_` |
 | `BACKUP_SCHEMA_<NAME>` | Optional, PostgreSQL only: dump and count one schema (e.g. `x_intel` on the Supabase `x-intel` project, where a read-only role cannot dump the RLS-protected `auth` tables) |
 | `BACKUP_DAYS_<NAME>` | Optional: the ISO weekdays this target is dumped on (`1` = Monday … `7` = Sunday, spaces or commas), e.g. `7` for Sundays only. Unset or empty = every night. A value outside 1-7 fails the target. See "Weekly targets" below |
@@ -77,7 +77,15 @@ light ones (~0.12 GB each), about 1.1 GB a month instead of 2.4-3 GB.
 | Railway service | Databases | Connection | Heartbeat job |
 |---|---|---|---|
 | `ops-backups/db-backup` | the 43 Neon databases of own services, plus the Supabase `x-intel` project (44 targets, 2026-12-06) | dedicated `db_backup` role per Neon project (Neon roles inherit `pg_read_all_data` via `neon_superuser`) | `db-backup` |
-| `db-backup` inside each Railway project with a database (ev3, a2n, tma, scannpop, teeparinwat) | that project's Postgres / PostGIS / MySQL | reference variable such as `${{Postgres.DATABASE_URL}}` over the private network, so no database is exposed publicly | `db-backup-<project>` |
+| `db-backup` inside each Railway project with a database: only teeparinwat runs now (see below) | that project's Postgres / PostGIS / MySQL | reference variable such as `${{Postgres.DATABASE_URL}}` over the private network, so no database is exposed publicly | `db-backup-<project>` |
+
+**Paused: the Oak projects (ev3, a2n, tma, scannpop).** Their API services and `db-backup` crons
+have been paused on Railway since the 2026-11-07 usage-limit stop, and Oak work is hands off. They
+make no new backups. Their `daily/` copies have expired; the newest left are in `weekly/` (2026-10-25)
+and `monthly/`, so the restore drill, which finds targets in `daily/`, skips them too. The monitor
+(`platform-uptime-worker` `src/targets.ts`) and the second copy's `expected` list on beelink leave
+them out, so nothing alerts. If a project is resumed, add its heartbeat job and its target name back
+to both, and make sure the restore drill's `DRILL_EXPECTED_TARGETS` lists it.
 
 **teeparinwat builds from the work-org fork** `bookchaowalit-freelance/platform-db-backup`
 (since 2026-11-20). That project sits in the work Railway workspace, where a push from this
