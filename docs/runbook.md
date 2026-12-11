@@ -30,8 +30,7 @@ redeploy.
 `/app/scripts/restore-drill-local.sh` on the 1st of every month at 03:00 UTC. It starts a throwaway
 PostgreSQL inside its own container (no separate database service; empty server environment, unix
 socket only, restores as a non-superuser `drill` role with BYPASSRLS so planted SQL cannot run
-`COPY ... TO PROGRAM` or read files), drills **every** target that has daily backups in the bucket
-(new databases are covered automatically), reports the heartbeat and removes the scratch server.
+`COPY ... TO PROGRAM` or read files), reports the heartbeat and removes the scratch server.
 It reads R2 with the **read-only** mirror token (`MIRROR_R2_*`), so it cannot change or delete
 backups. The project holds nothing but this service: `AGE_IDENTITY` is kept apart from `ops-backups`
 (database URLs, R2 write token), because old backups also hold data since deleted and databases of
@@ -40,6 +39,31 @@ other projects, so access to one project must not open the other. `HEARTBEAT_TOK
 dashboard (the API cannot) for defence in depth.
 Run now: set its cron a few minutes ahead and redeploy, then set it back to `0 3 1 * *`.
 A failed target is logged as `FAIL <target>` and the heartbeat alerts at once.
+
+**Target coverage.** Maintain `DRILL_EXPECTED_TARGETS` as a space-separated list of backup aliases
+from the nightly jobs' `BACKUP_TARGETS` inventories. Include the aliases for the central Neon
+job and each Railway database backup job in scope. The drill checks those aliases plus new
+directories found under `daily/`. A missing directory, manifest, or dump for an expected alias
+fails that target while other restores continue.
+
+For an ad hoc subset, use `DRILL_TARGETS`. Both the log and heartbeat include `target_basis`
+(`expected-and-discovered`, `discovered`, or `explicit`) and `target_count`. Use an
+`expected-and-discovered` result and reconcile its target results to the nightly job inventories
+when recording fleet coverage. A discovery-only run reports the targets found in the bucket.
+
+**Backup freshness.** Each target uses the newest daily manifest from a successful listing.
+The drill measures age from the backup run's timestamp in the object name, using
+`DRILL_BACKUP_TZ` (defaults to `BACKUP_TZ`, then `Asia/Bangkok`). Set it to the IANA timezone
+used by the selected backup jobs. The default age limit is 36 hours to match the daily mirror.
+Set `DRILL_MAX_BACKUP_AGE_HOURS` to override it. A target that `backup.sh` dumps only on some weekdays
+(`BACKUP_DAYS_<NAME>`) needs its own limit, for example `DRILL_MAX_BACKUP_AGE_HOURS_KNOWLEDGE=192`
+for a Sunday-only target (`NAME` as for `BACKUP_URL_<NAME>`). The drill verifies stale copies in scratch
+storage and reports those targets as failures even when the row counts match. A listing error
+or a missing, invalid or future timestamp fails that target.
+
+The heartbeat includes `backup_age_limit_seconds`, the ages of verified fresh copies in
+`passed`, and the targets with over-age copies in `stale`. Use the staging acceptance
+procedure below to measure the service's actual data loss and elapsed recovery time.
 
 **Manual (ad hoc, or if the automated service is removed):**
 
@@ -85,6 +109,39 @@ x-intel restored cleanly in both drills and the check counts 0 for it (2026-11-1
 First drill, 2026-10-18 06:12 UTC: empire 32 tables / 71,613 rows (3 s), ev3 129 / 1,544 (4 s),
 tma 74 / 1,438 (11 s). All matched the manifests. The previous run had found the missing
 policy roles.
+
+## Hosted staging acceptance for database recovery
+
+Use this alongside the scratch restore drill to verify a service can resume from a recovered
+database. Record one result per service and select a point-in-time or independent-backup
+scenario. Use a dedicated staging source and isolated target with synthetic or approved
+sanitized data. Keep service endpoints and publishers on staging throughout the exercise.
+
+1. Record the database project and environment, the owner's approved RPO and RTO, and the
+   source for each. For Neon, read the project's configured history window and verify that
+   the selected timestamp is reachable from the intended source branch. For the independent
+   copy, record the paired dump and manifest and the confirmed snapshot boundary in UTC.
+   An object name records the backup run's start in `BACKUP_TZ`. Use a verified transaction
+   or fixture commit timestamp for the recovery-point measurement.
+2. Make a known synthetic write before the wanted restore point and another after it.
+   Simulate loss of the staging database connection and start the recovery clock when the
+   exercise declares the service unavailable. Restore to the isolated target. Include endpoint
+   and role preparation, app startup, readiness, and smoke checks in the elapsed time.
+3. Verify the marker before the restore point survives and the marker after it is absent.
+   Check the migration ledger, expected row counts or checksums, and runtime role grants.
+   Confirm the API can read and write in its workspace and denies reads from another workspace.
+4. For a service with an outbox, start its publisher against an isolated test consumer.
+   Confirm pending events are delivered, repeat the same delivery to verify deduplication,
+   and reconcile the delivery count. For a resource that emits no events, verify its write
+   leaves that outbox empty.
+5. Record the incident time, latest recovered fixture commit time, time the acceptance checks
+   finished, observed data loss, and each check result. Compare the difference between
+   the incident and recovered commit to the approved RPO, and elapsed recovery time to the
+   approved RTO. Record an unverified result when an objective or required measurement is
+   missing. Keep only aggregate evidence in the operations log.
+
+Provider reference [Neon history window](https://neon.com/docs/postgres/backup-restore/history-window)
+and [Neon Instant Restore](https://neon.com/docs/postgres/backup-restore/branch-restore).
 
 ## Second copy (3-2-1, since 2026-11-18)
 

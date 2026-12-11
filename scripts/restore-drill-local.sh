@@ -1,15 +1,39 @@
 #!/usr/bin/env bash
-# Monthly automated restore drill (Railway cron service `restore-drill` in ops-backups, 1st of the
-# month 03:00 UTC). Starts a throwaway PostgreSQL inside this container (the image is
-# postgres:18-bookworm, run as a non-root user), points restore-drill.sh at it and drills every
-# target that has daily backups in the bucket, so a new database is covered without editing
-# anything. The server and its data live in a temp dir that is removed on exit. DRILL_TARGETS, when set, limits the run to those targets.
+# Monthly automated restore drill (Railway service `restore-drill` in ops-restore-drill, 1st at
+# 03:00 UTC). Restores into PostgreSQL in this container, then removes the temporary data.
+# DRILL_EXPECTED_TARGETS adds inventory aliases to bucket discovery; DRILL_TARGETS selects an explicit drill.
 set -euo pipefail
 
 # shellcheck source=scripts/lib.sh
 . "$(dirname "$0")/lib.sh"
 
 : "${BACKUP_BUCKET:?BACKUP_BUCKET is required}"
+
+fail_target_selection() {
+  local category="$1" message="$2" body
+  echo "FAIL $category: $message" >&2
+  if [ -n "${HEARTBEAT_URL:-}" ]; then
+    body="$(jq -nc --arg failed "$category" '{job:"restore-drill",ok:false,failed:[$failed]}')"
+    curl --silent --fail --max-time 20 --retry 3 -H "Authorization: Bearer ${HEARTBEAT_TOKEN:-}" \
+      -H 'Content-Type: application/json' --data "$body" "$HEARTBEAT_URL" >/dev/null 2>&1 || true
+  fi
+  exit 1
+}
+
+target_basis=explicit
+if [ -z "${DRILL_TARGETS:-}" ]; then
+  listing="$(rclone lsf --dirs-only "r2:$BACKUP_BUCKET/daily/" 2>/dev/null)" \
+    || fail_target_selection target-discovery "could not list daily backups"
+  expected_aliases="$(restore_drill_targets "" "${DRILL_EXPECTED_TARGETS:-}")" \
+    || fail_target_selection target-configuration "invalid expected backup alias"
+  DRILL_TARGETS="$(restore_drill_targets "$listing" "$expected_aliases")" \
+    || fail_target_selection target-discovery "invalid directory name in daily backups"
+  [ -n "$DRILL_TARGETS" ] || fail_target_selection target-discovery "no backup targets found"
+  target_basis=discovered
+  [ -z "$expected_aliases" ] || target_basis='expected-and-discovered'
+fi
+export DRILL_TARGETS
+
 pgbin="$(find /usr/lib/postgresql -maxdepth 2 -type d -name bin | sort -V | tail -n 1)"
 [ -x "$pgbin/initdb" ] || { echo "FATAL no PostgreSQL server binaries in this image" >&2; exit 2; }
 
@@ -33,19 +57,5 @@ env -i PATH="$PATH" psql --host="$scratch" --username=bootstrap --dbname=postgre
   --set ON_ERROR_STOP=1 --command="CREATE ROLE drill LOGIN CREATEDB CREATEROLE BYPASSRLS NOSUPERUSER" >/dev/null
 export DRILL_PG_ADMIN_URL="postgresql://drill@/postgres?host=$scratch"
 
-if [ -z "${DRILL_TARGETS:-}" ]; then
-  if ! listing="$(rclone lsf --dirs-only "r2:$BACKUP_BUCKET/daily/" 2>/dev/null)" || [ -z "$listing" ]; then
-    # Report it now instead of waiting for the 35-day staleness alert.
-    echo "FAIL target discovery: could not list r2:$BACKUP_BUCKET/daily/" >&2
-    if [ -n "${HEARTBEAT_URL:-}" ]; then
-      curl --silent --fail --max-time 20 --retry 3 -H "Authorization: Bearer ${HEARTBEAT_TOKEN:-}" \
-        -H 'Content-Type: application/json' --data '{"job":"restore-drill","ok":false,"failed":["target-discovery"]}' \
-        "$HEARTBEAT_URL" >/dev/null 2>&1 || true
-    fi
-    exit 1
-  fi
-  DRILL_TARGETS="$(printf '%s' "$listing" | tr -d '/' | tr '\n' ' ')"
-  export DRILL_TARGETS
-fi
 # Not exec: the trap must stop the scratch server after the drill reports its heartbeat.
-"$(dirname "$0")/restore-drill.sh"
+DRILL_TARGET_BASIS="$target_basis" "$(dirname "$0")/restore-drill.sh"
