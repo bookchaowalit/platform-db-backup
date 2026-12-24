@@ -1,7 +1,7 @@
 # platform-db-backup
 
-Nightly, encrypted, off-site logical backups of every production database (Neon PostgreSQL,
-Railway PostgreSQL/PostGIS and Railway MySQL). It runs as a **Railway cron service**, dumps every
+Encrypted, off-site logical backups of the production databases (Neon PostgreSQL, Railway
+PostgreSQL/PostGIS and Railway MySQL): nightly, or on set days for a large one ("Weekly targets" below). It runs as a **Railway cron service**, dumps every
 target, encrypts each dump with [age](https://age-encryption.org), uploads it to **Cloudflare R2**
 and reports to the uptime monitor (`platform-uptime-worker`). The monitor sends a Telegram alert
 when a run fails, or when no run has reported in 26 hours.
