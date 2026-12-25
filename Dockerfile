@@ -22,8 +22,8 @@ RUN apt-get update \
 
 # Debian's rclone (1.60) fails its first R2 upload attempt with NotImplemented; use a pinned,
 # checksum-verified upstream release instead.
-ARG RCLONE_VERSION=1.76.0
-ARG RCLONE_SHA256=b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7
+ARG RCLONE_VERSION=1.76.1
+ARG RCLONE_SHA256=76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
 RUN curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v${RCLONE_VERSION}/rclone-v${RCLONE_VERSION}-linux-amd64.zip" \
  && echo "${RCLONE_SHA256}  /tmp/rclone.zip" | sha256sum -c - \
  && unzip -q -j /tmp/rclone.zip "rclone-v${RCLONE_VERSION}-linux-amd64/rclone" -d /usr/local/bin \
