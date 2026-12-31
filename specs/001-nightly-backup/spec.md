@@ -5,7 +5,7 @@ Written on 2026-12-31 from the scripts and their tests. It records what the jobs
 | # | Acceptance criterion | Proof |
 |---|---|---|
 | AC-01 | Given several targets, when one fails, then the others are still backed up, the run exits non-zero and the heartbeat, when it is configured and answers, names the failed one | `scripts/backup.sh` (target loop); watched live by the `db-backup` heartbeat |
-| AC-02 | Given a dump that fails, when the backup job logs it, then the log holds a short category and never the error text or a connection string | `tests/test_dump_errors.py` |
+| AC-02 | Given a dump that fails, when the backup job logs it, then the log holds a short category instead of the database client's error text or a connection string | `tests/test_dump_errors.py` |
 | AC-03 | Given a dump, when a row count in its manifest is malformed or the file is missing, then the manifest is refused (an empty manifest is accepted) | `tests/test_manifest.py` |
 | AC-04 | Given a target with chosen weekdays, when the day is not listed, then it is skipped; a list with anything but 1-7 is an error, not a skip | `tests/test_schedule.py` |
 | AC-05 | Given tables left out of a light dump, when one names no table, then the target fails; the monthly copy is always full | `tests/test_light_dumps.py` |
